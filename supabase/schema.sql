@@ -115,8 +115,8 @@ create policy "Admins add image records" on public.post_images for insert to aut
 create policy "Post authors and admins delete image records" on public.post_images for delete to authenticated using (exists (select 1 from public.posts where id = post_id and (author_id = auth.uid() or public.is_admin())));
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('post-images', 'post-images', false, 5242880, array['image/webp'])
-on conflict (id) do update set public = false, file_size_limit = 5242880, allowed_mime_types = array['image/webp'];
+values ('post-images', 'post-images', false, 31457280, array['image/webp'])
+on conflict (id) do update set public = false, file_size_limit = 31457280, allowed_mime_types = array['image/webp'];
 create policy "Authenticated users read post images" on storage.objects for select to authenticated using (bucket_id = 'post-images');
 create policy "Users upload their own post images" on storage.objects for insert to authenticated with check (bucket_id = 'post-images' and (storage.foldername(name))[1] = (select auth.uid()::text) and storage.extension(name) = 'webp');
 create policy "Owners and admins delete post images" on storage.objects for delete to authenticated using (bucket_id = 'post-images' and (owner_id = (select auth.uid()::text) or public.is_admin()));
