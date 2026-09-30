@@ -20,14 +20,16 @@ create table public.posts (
   topic_id uuid not null references public.topics(id) on delete cascade,
   author_id uuid not null default auth.uid() references public.profiles(id),
   body text not null check (char_length(body) between 1 and 5000),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz
 );
 create table public.comments (
   id uuid primary key default gen_random_uuid(),
   post_id uuid not null references public.posts(id) on delete cascade,
   author_id uuid not null default auth.uid() references public.profiles(id),
   body text not null check (char_length(body) between 1 and 2000),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz
 );
 create table public.post_images (
   id uuid primary key default gen_random_uuid(),
@@ -48,6 +50,20 @@ create table public.comment_helpful (
   user_id uuid not null references public.profiles(id) on delete cascade,
   created_at timestamptz not null default now(),
   unique (comment_id, user_id)
+);
+create table public.post_revisions (
+  id uuid primary key default gen_random_uuid(),
+  post_id uuid not null references public.posts(id) on delete cascade,
+  editor_id uuid not null references public.profiles(id),
+  body text not null,
+  created_at timestamptz not null default now()
+);
+create table public.comment_revisions (
+  id uuid primary key default gen_random_uuid(),
+  comment_id uuid not null references public.comments(id) on delete cascade,
+  editor_id uuid not null references public.profiles(id),
+  body text not null,
+  created_at timestamptz not null default now()
 );
 
 create or replace function public.handle_new_user()
@@ -83,6 +99,36 @@ begin
   return new;
 end;
 $$;
+create or replace function public.update_post_with_revision(p_post_id uuid, p_body text)
+returns void language plpgsql security definer set search_path = public as $$
+declare previous_body text;
+begin
+  select body into previous_body from public.posts where id = p_post_id;
+  if not found then raise exception 'post not found'; end if;
+  if not exists (select 1 from public.posts where id = p_post_id and (author_id = auth.uid() or public.is_admin())) then raise exception 'not authorized'; end if;
+  if previous_body is distinct from p_body then
+    insert into public.post_revisions (post_id, editor_id, body) values (p_post_id, auth.uid(), previous_body);
+    update public.posts set body = p_body, updated_at = now() where id = p_post_id;
+  end if;
+end;
+$$;
+create or replace function public.update_comment_with_revision(p_comment_id uuid, p_body text)
+returns void language plpgsql security definer set search_path = public as $$
+declare previous_body text;
+begin
+  select body into previous_body from public.comments where id = p_comment_id;
+  if not found then raise exception 'comment not found'; end if;
+  if not exists (select 1 from public.comments where id = p_comment_id and (author_id = auth.uid() or public.is_admin())) then raise exception 'not authorized'; end if;
+  if previous_body is distinct from p_body then
+    insert into public.comment_revisions (comment_id, editor_id, body) values (p_comment_id, auth.uid(), previous_body);
+    update public.comments set body = p_body, updated_at = now() where id = p_comment_id;
+  end if;
+end;
+$$;
+revoke all on function public.update_post_with_revision(uuid, text) from public;
+revoke all on function public.update_comment_with_revision(uuid, text) from public;
+grant execute on function public.update_post_with_revision(uuid, text) to authenticated;
+grant execute on function public.update_comment_with_revision(uuid, text) to authenticated;
 create or replace function public.touch_topic_activity_from_post()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
@@ -112,6 +158,8 @@ alter table public.comments enable row level security;
 alter table public.post_images enable row level security;
 alter table public.post_helpful enable row level security;
 alter table public.comment_helpful enable row level security;
+alter table public.post_revisions enable row level security;
+alter table public.comment_revisions enable row level security;
 create policy "Authenticated users read profiles" on public.profiles for select to authenticated using (true);
 create policy "Authenticated users read topics" on public.topics for select to authenticated using (true);
 create policy "Authenticated users create topics" on public.topics for insert to authenticated with check (author_id = auth.uid());
@@ -119,11 +167,9 @@ create policy "Authors and admins edit topics" on public.topics for update to au
 create policy "Admins delete topics" on public.topics for delete to authenticated using (public.is_admin());
 create policy "Authenticated users read posts" on public.posts for select to authenticated using (true);
 create policy "Authenticated users create posts" on public.posts for insert to authenticated with check (author_id = auth.uid());
-create policy "Authors and admins edit posts" on public.posts for update to authenticated using (author_id = auth.uid() or public.is_admin()) with check (author_id = auth.uid() or public.is_admin());
 create policy "Authors and admins delete posts" on public.posts for delete to authenticated using (author_id = auth.uid() or public.is_admin());
 create policy "Authenticated users read comments" on public.comments for select to authenticated using (true);
 create policy "Authenticated users create comments" on public.comments for insert to authenticated with check (author_id = auth.uid());
-create policy "Authors and admins edit comments" on public.comments for update to authenticated using (author_id = auth.uid() or public.is_admin()) with check (author_id = auth.uid() or public.is_admin());
 create policy "Authors and admins delete comments" on public.comments for delete to authenticated using (author_id = auth.uid() or public.is_admin());
 create policy "Authenticated users read image records" on public.post_images for select to authenticated using (true);
 create policy "Post authors add image records" on public.post_images for insert to authenticated with check (exists (select 1 from public.posts where id = post_id and author_id = auth.uid()));
@@ -149,3 +195,5 @@ create index comments_post_created_at_idx on public.comments (post_id, created_a
 create index post_images_post_id_idx on public.post_images (post_id);
 create index post_helpful_post_id_idx on public.post_helpful (post_id);
 create index comment_helpful_comment_id_idx on public.comment_helpful (comment_id);
+create index post_revisions_post_id_created_at_idx on public.post_revisions (post_id, created_at);
+create index comment_revisions_comment_id_created_at_idx on public.comment_revisions (comment_id, created_at);

@@ -42,11 +42,13 @@
 |---|---|---|
 | `profiles` | `id`, `display_name`, `role`, `created_at` | アプリ用の最低限のユーザー情報 |
 | `topics` | `id`, `title`, `description`, `author_id`, `created_at`, `last_activity_at` | 自由な話題 |
-| `posts` | `id`, `topic_id`, `author_id`, `body`, `created_at` | Topicへの投稿 |
-| `comments` | `id`, `post_id`, `author_id`, `body`, `created_at` | Postへのコメント |
+| `posts` | `id`, `topic_id`, `author_id`, `body`, `created_at`, `updated_at` | Topicへの投稿 |
+| `comments` | `id`, `post_id`, `author_id`, `body`, `created_at`, `updated_at` | Postへのコメント |
 | `post_images` | `id`, `post_id`, `storage_path`, `created_at` | Storage画像とPostの対応 |
 | `post_helpful` | `id`, `post_id`, `user_id`, `created_at` | Postへの「役に立った」 |
 | `comment_helpful` | `id`, `comment_id`, `user_id`, `created_at` | Commentへの「役に立った」 |
+| `post_revisions` | `id`, `post_id`, `editor_id`, `body`, `created_at` | Post編集前本文の履歴 |
+| `comment_revisions` | `id`, `comment_id`, `editor_id`, `body`, `created_at` | Comment編集前本文の履歴 |
 
 `auth.users` はSupabase Authが管理する認証ユーザーのテーブルである。
 
@@ -114,6 +116,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 | Storage画像 | ログイン済み全員 | 画像アップロード者 | 許可なし | 画像所有者または管理者 |
 | Post Helpful | ログイン済み全員 | 本人による1回のみ | 許可なし | 本人のみ |
 | Comment Helpful | ログイン済み全員 | 本人による1回のみ | 許可なし | 本人のみ |
+| Post / Comment revision | 許可なし | DB編集関数のみ | 許可なし | 許可なし |
 
 - Topic、Post、Commentの作成者IDは、DBトリガーにより更新できない。
 - Postの`topic_id`、Commentの`post_id`も、作成後に更新できない。
@@ -178,6 +181,8 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 作成者本人または管理者が編集・削除できる。
 - Post作成時とPost編集時に画像を添付できる。
 - Postの移動（別Topicへの変更）はできない。
+- Post本文を編集すると、編集前の本文と編集者を`post_revisions`に追加し、`updated_at`を更新する。本文が変わらない保存では履歴と`updated_at`を更新しない。
+- 未編集のPostは`updated_at`が`null`である。
 - Topicを開いている間は、画面下部の「＋ 投稿する」ボタンから投稿用ボトムシートを開く。Post一覧の末尾には投稿フォームを常設しない。
 - ボトムシートでは本文入力、写真選択、選択画像の確認・取り消し、キャンセル、投稿を行える。投稿成功時には入力を初期化してボトムシートを閉じ、Post一覧を再取得する。
 
@@ -193,10 +198,26 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 本文は1〜2,000文字。
 - コメントへの返信を表す親Commentの列はない。したがって、現在は一段階のみ。
 - 作成者本人または管理者が編集・削除できる。
+- Comment本文を編集すると、編集前の本文と編集者を`comment_revisions`に追加し、`updated_at`を更新する。本文が変わらない保存では履歴と`updated_at`を更新しない。
+- 未編集のCommentは`updated_at`が`null`である。
 
 ### 表示順
 
 - Commentは`created_at`の降順（新しいものが先）で取得する。
+- PostとCommentの日時は、今年なら`9/30 15:43`、前年以前なら`2025/9/30 15:43`の形式で表示する。編集済みの場合のみ、作成日時の下に最終編集日時を表示する。
+
+## 編集履歴
+
+### 実装済み
+
+- 編集前本文はPost用・Comment用の別テーブルへ編集ごとに追加保存する。履歴は上書きしない。
+- 履歴本文は通常画面では取得・表示しない。
+- 編集処理はDB関数で行い、履歴保存と本文・編集日時更新を同じトランザクションとして実行する。
+
+### 制約
+
+- 画像、Helpful、Topic、その他のメタデータは今回の履歴対象ではない。
+- revisionテーブルには直接の読み取り・追加・更新・削除ポリシーを設定せず、通常ユーザーが直接操作できないようにする。
 
 ## Helpful
 
