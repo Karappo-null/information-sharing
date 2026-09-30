@@ -45,6 +45,8 @@
 | `posts` | `id`, `topic_id`, `author_id`, `body`, `created_at` | Topicへの投稿 |
 | `comments` | `id`, `post_id`, `author_id`, `body`, `created_at` | Postへのコメント |
 | `post_images` | `id`, `post_id`, `storage_path`, `created_at` | Storage画像とPostの対応 |
+| `post_helpful` | `id`, `post_id`, `user_id`, `created_at` | Postへの「役に立った」 |
+| `comment_helpful` | `id`, `comment_id`, `user_id`, `created_at` | Commentへの「役に立った」 |
 
 `auth.users` はSupabase Authが管理する認証ユーザーのテーブルである。
 
@@ -110,6 +112,8 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 | Comment | ログイン済み全員 | ログイン済み全員 | 投稿者本人または管理者 | 投稿者本人または管理者 |
 | 画像レコード | ログイン済み全員 | Post投稿者または管理者 | 許可なし | Post投稿者または管理者 |
 | Storage画像 | ログイン済み全員 | 画像アップロード者 | 許可なし | 画像所有者または管理者 |
+| Post Helpful | ログイン済み全員 | 本人による1回のみ | 許可なし | 本人のみ |
+| Comment Helpful | ログイン済み全員 | 本人による1回のみ | 許可なし | 本人のみ |
 
 - Topic、Post、Commentの作成者IDは、DBトリガーにより更新できない。
 - Postの`topic_id`、Commentの`post_id`も、作成後に更新できない。
@@ -194,6 +198,20 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 
 - Commentは`created_at`の降順（新しいものが先）で取得する。
 
+## Helpful
+
+### 実装済み
+
+- PostとCommentには、それぞれ「役に立った」を1ユーザー1回だけ記録できる。
+- 再度押すと自分のHelpfulを取り消す。
+- 自分を含むすべてのPost・CommentにHelpfulできる。
+- 件数と、自分がHelpful済みかを表示する。操作後は一覧を再取得して状態を更新する。
+- Helpfulは`post_helpful`と`comment_helpful`に分けて保存し、対象のPostまたはCommentが削除されると連動して削除される。
+
+### 制約
+
+- Helpful数を使ったPost・Commentの並び替え、ランキング、検索順位への利用は実装していない。PostとCommentは現在どおり`created_at`の新しい順で表示する。
+
 ## 画像
 
 ### 実装済み
@@ -226,7 +244,8 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 2. Topic一覧を取得し、先頭のTopicを選択する。
 3. 選択したTopicのPostと画像レコードを取得する。
 4. 取得したPost ID一覧でCommentを別途取得し、画面側で各Postにまとめる。
-5. 各画像をSupabase Storageからダウンロードし、ブラウザ内URLで表示する。
+5. 取得したPost ID・Comment IDごとにHelpfulをまとめて取得し、件数と自分の操作済み状態を画面側でまとめる。
+6. 各画像をSupabase Storageからダウンロードし、ブラウザ内URLで表示する。
 
 ## 現在確定している仕様
 
