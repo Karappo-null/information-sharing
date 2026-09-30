@@ -80,6 +80,18 @@ create table public.search_result_clicks (
   target_id uuid not null,
   clicked_at timestamptz not null default now()
 );
+create table public.topic_views (
+  id uuid primary key default gen_random_uuid(),
+  topic_id uuid not null references public.topics(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  viewed_at timestamptz not null default now()
+);
+create table public.post_views (
+  id uuid primary key default gen_random_uuid(),
+  post_id uuid not null references public.posts(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  viewed_at timestamptz not null default now()
+);
 
 create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = public as $$
@@ -144,6 +156,34 @@ revoke all on function public.update_post_with_revision(uuid, text) from public;
 revoke all on function public.update_comment_with_revision(uuid, text) from public;
 grant execute on function public.update_post_with_revision(uuid, text) to authenticated;
 grant execute on function public.update_comment_with_revision(uuid, text) to authenticated;
+create or replace function public.record_topic_view(p_topic_id uuid)
+returns integer language plpgsql security definer set search_path = public as $$
+declare total_count integer;
+begin
+  if auth.uid() is null or not exists (select 1 from public.topics where id = p_topic_id) then raise exception 'not authorized'; end if;
+  perform pg_advisory_xact_lock(hashtext(p_topic_id::text || auth.uid()::text));
+  if not exists (select 1 from public.topic_views where topic_id = p_topic_id and user_id = auth.uid() and viewed_at >= now() - interval '1 minute') then insert into public.topic_views (topic_id, user_id) values (p_topic_id, auth.uid()); end if;
+  select count(*) into total_count from public.topic_views where topic_id = p_topic_id;
+  return total_count;
+end;
+$$;
+create or replace function public.record_post_view(p_post_id uuid)
+returns integer language plpgsql security definer set search_path = public as $$
+declare total_count integer;
+begin
+  if auth.uid() is null or not exists (select 1 from public.posts where id = p_post_id) then raise exception 'not authorized'; end if;
+  perform pg_advisory_xact_lock(hashtext(p_post_id::text || auth.uid()::text));
+  if not exists (select 1 from public.post_views where post_id = p_post_id and user_id = auth.uid() and viewed_at >= now() - interval '1 minute') then insert into public.post_views (post_id, user_id) values (p_post_id, auth.uid()); end if;
+  select count(*) into total_count from public.post_views where post_id = p_post_id;
+  return total_count;
+end;
+$$;
+create or replace function public.get_topic_view_counts(p_topic_ids uuid[])
+returns table(topic_id uuid, view_count bigint) language sql security definer set search_path = public as $$ select topic_id, count(*) from public.topic_views where topic_id = any(p_topic_ids) group by topic_id; $$;
+create or replace function public.get_post_view_counts(p_post_ids uuid[])
+returns table(post_id uuid, view_count bigint) language sql security definer set search_path = public as $$ select post_id, count(*) from public.post_views where post_id = any(p_post_ids) group by post_id; $$;
+revoke all on function public.record_topic_view(uuid), public.record_post_view(uuid), public.get_topic_view_counts(uuid[]), public.get_post_view_counts(uuid[]) from public;
+grant execute on function public.record_topic_view(uuid), public.record_post_view(uuid), public.get_topic_view_counts(uuid[]), public.get_post_view_counts(uuid[]) to authenticated;
 create or replace function public.touch_topic_activity_from_post()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
@@ -177,6 +217,8 @@ alter table public.post_revisions enable row level security;
 alter table public.comment_revisions enable row level security;
 alter table public.search_events enable row level security;
 alter table public.search_result_clicks enable row level security;
+alter table public.topic_views enable row level security;
+alter table public.post_views enable row level security;
 create policy "Authenticated users read profiles" on public.profiles for select to authenticated using (true);
 create policy "Authenticated users read topics" on public.topics for select to authenticated using (true);
 create policy "Authenticated users create topics" on public.topics for insert to authenticated with check (author_id = auth.uid());
@@ -223,3 +265,7 @@ create index search_events_query_idx on public.search_events (query);
 create index search_result_clicks_event_id_idx on public.search_result_clicks (search_event_id);
 create index search_result_clicks_clicked_at_idx on public.search_result_clicks (clicked_at);
 create index search_result_clicks_target_idx on public.search_result_clicks (target_type, target_id);
+create index topic_views_topic_user_viewed_at_idx on public.topic_views (topic_id, user_id, viewed_at);
+create index topic_views_topic_id_idx on public.topic_views (topic_id);
+create index post_views_post_user_viewed_at_idx on public.post_views (post_id, user_id, viewed_at);
+create index post_views_post_id_idx on public.post_views (post_id);

@@ -1,6 +1,6 @@
 # 現在の詳細設計
 
-最終更新: 2026-09-27
+最終更新: 2026-10-01
 
 ## 情報の扱い
 
@@ -51,6 +51,8 @@
 | `comment_revisions` | `id`, `comment_id`, `editor_id`, `body`, `created_at` | Comment編集前本文の履歴 |
 | `search_events` | `id`, `user_id`, `query`, `result_count`, `searched_at` | 検索イベント |
 | `search_result_clicks` | `id`, `search_event_id`, `user_id`, `target_type`, `target_id`, `clicked_at` | 検索結果からのクリック |
+| `topic_views` | `id`, `topic_id`, `user_id`, `viewed_at` | Topic詳細の閲覧履歴 |
+| `post_views` | `id`, `post_id`, `user_id`, `viewed_at` | Postカードの表示履歴 |
 
 `auth.users` はSupabase Authが管理する認証ユーザーのテーブルである。
 
@@ -64,6 +66,8 @@ profiles   1 ─ * comments
 topics     1 ─ * posts
 posts      1 ─ * comments
 posts      1 ─ * post_images
+topics     1 ─ * topic_views
+posts      1 ─ * post_views
 ```
 
 - Topicを削除すると、紐づくPostはDB上で削除される。
@@ -121,6 +125,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 | Post / Comment revision | 許可なし | DB編集関数のみ | 許可なし | 許可なし |
 | Search event | 本人のみ | 本人のみ | 許可なし | 許可なし |
 | Search result click | 許可なし | 本人かつ本人の検索イベントに対してのみ | 許可なし | 許可なし |
+| Topic / Post view | 許可なし | DB閲覧記録関数のみ | 許可なし | 許可なし |
 
 - Topic、Post、Commentの作成者IDは、DBトリガーにより更新できない。
 - Postの`topic_id`、Commentの`post_id`も、作成後に更新できない。
@@ -193,6 +198,22 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 未編集のPostは`updated_at`が`null`である。
 - Topicを開いている間は、画面下部の「＋ 投稿する」ボタンから投稿用ボトムシートを開く。Post一覧の末尾には投稿フォームを常設しない。
 - ボトムシートでは本文入力、写真選択、選択画像の確認・取り消し、キャンセル、投稿を行える。投稿成功時には入力を初期化してボトムシートを閉じ、Post一覧を再取得する。
+
+## 閲覧・表示回数
+
+### 実装済み
+
+- Topicは、詳細ページ`/topics/[id]`を開いた時点で閲覧として`topic_views`へ記録する。
+- Postは、Postカードの50%以上が画面内に入った時点で表示として`post_views`へ記録する。Topicを開いた時点で、そのTopic内の全Postを一括記録しない。
+- Topic・Postとも、同一ユーザーが同一対象を1分以内に再閲覧・再表示した場合は、新しい履歴を追加しない。判定と記録はDB関数で行う。
+- 自分が作成したTopic・Postの閲覧・表示も記録する。
+- TopicカードとPostカードには、総回数を棒グラフアイコンと数値で表示する。個別の閲覧者や日時は通常UIには表示しない。
+- 閲覧履歴は直接読み書きできず、記録・集計用のDB関数を通じて扱う。Post・Topic一覧の集計値はID一覧を渡す関数でまとめて取得し、Postごとの追加問い合わせを避ける。
+
+### 制約
+
+- Commentの閲覧・表示履歴は記録しない。
+- 現在はTopic・Postを完全削除するため、対応する閲覧履歴は外部キーの`ON DELETE CASCADE`で削除する。将来、論理削除へ変更する場合は、閲覧履歴の保持・集計対象を改めて決める必要がある。
 
 ### 表示順
 
@@ -274,7 +295,8 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 3. 選択したTopicのPostと画像レコードを取得する。
 4. 取得したPost ID一覧でCommentを別途取得し、画面側で各Postにまとめる。
 5. 取得したPost ID・Comment IDごとにHelpfulをまとめて取得し、件数と自分の操作済み状態を画面側でまとめる。
-6. 各画像をSupabase Storageからダウンロードし、ブラウザ内URLで表示する。
+6. 表示中のTopic・Post ID一覧に対する閲覧・表示回数を、集計用DB関数でまとめて取得する。
+7. 各画像をSupabase Storageからダウンロードし、ブラウザ内URLで表示する。
 
 ## 現在確定している仕様
 
@@ -286,11 +308,6 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - PostとCommentの編集・削除は本人または管理者。
 
 ## 未実装機能の扱い
-
-### 追加予定
-
-- **検索**: 次に追加予定の機能。
-- **リアクション**: 検索の追加後に検討・追加予定の機能。例として「役に立った」などを想定している。
 
 ### 未実装・採用未決定
 
@@ -306,7 +323,6 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 ## 未決定事項・要確認事項
 
 - 画像レコードの表示順を仕様として固定するか
-- Topic、Post、Commentの編集履歴を残すか
 - 削除を完全削除以外の扱いにするか
 - Vercelへの公開時のURL、環境変数、本番運用
 - 新規登録を停止する具体的な時期と、招待制などへ変更するか
