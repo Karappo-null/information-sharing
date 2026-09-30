@@ -65,6 +65,21 @@ create table public.comment_revisions (
   body text not null,
   created_at timestamptz not null default now()
 );
+create table public.search_events (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  query text not null check (char_length(trim(query)) > 0),
+  result_count integer not null check (result_count >= 0),
+  searched_at timestamptz not null default now()
+);
+create table public.search_result_clicks (
+  id uuid primary key default gen_random_uuid(),
+  search_event_id uuid not null references public.search_events(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  target_type text not null check (target_type in ('topic', 'post', 'comment')),
+  target_id uuid not null,
+  clicked_at timestamptz not null default now()
+);
 
 create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = public as $$
@@ -160,6 +175,8 @@ alter table public.post_helpful enable row level security;
 alter table public.comment_helpful enable row level security;
 alter table public.post_revisions enable row level security;
 alter table public.comment_revisions enable row level security;
+alter table public.search_events enable row level security;
+alter table public.search_result_clicks enable row level security;
 create policy "Authenticated users read profiles" on public.profiles for select to authenticated using (true);
 create policy "Authenticated users read topics" on public.topics for select to authenticated using (true);
 create policy "Authenticated users create topics" on public.topics for insert to authenticated with check (author_id = auth.uid());
@@ -181,6 +198,9 @@ create policy "Users remove their own post helpful" on public.post_helpful for d
 create policy "Authenticated users read comment helpful" on public.comment_helpful for select to authenticated using (true);
 create policy "Users add comment helpful" on public.comment_helpful for insert to authenticated with check (user_id = auth.uid());
 create policy "Users remove their own comment helpful" on public.comment_helpful for delete to authenticated using (user_id = auth.uid());
+create policy "Users read their own search events" on public.search_events for select to authenticated using (user_id = auth.uid());
+create policy "Users create their own search events" on public.search_events for insert to authenticated with check (user_id = auth.uid());
+create policy "Users create their own search result clicks" on public.search_result_clicks for insert to authenticated with check (user_id = auth.uid() and exists (select 1 from public.search_events where id = search_event_id and user_id = auth.uid()));
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('post-images', 'post-images', false, 31457280, array['image/webp'])
@@ -197,3 +217,9 @@ create index post_helpful_post_id_idx on public.post_helpful (post_id);
 create index comment_helpful_comment_id_idx on public.comment_helpful (comment_id);
 create index post_revisions_post_id_created_at_idx on public.post_revisions (post_id, created_at);
 create index comment_revisions_comment_id_created_at_idx on public.comment_revisions (comment_id, created_at);
+create index search_events_searched_at_idx on public.search_events (searched_at);
+create index search_events_user_searched_at_idx on public.search_events (user_id, searched_at);
+create index search_events_query_idx on public.search_events (query);
+create index search_result_clicks_event_id_idx on public.search_result_clicks (search_event_id);
+create index search_result_clicks_clicked_at_idx on public.search_result_clicks (clicked_at);
+create index search_result_clicks_target_idx on public.search_result_clicks (target_type, target_id);

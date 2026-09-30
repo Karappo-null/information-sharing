@@ -49,6 +49,8 @@
 | `comment_helpful` | `id`, `comment_id`, `user_id`, `created_at` | Commentへの「役に立った」 |
 | `post_revisions` | `id`, `post_id`, `editor_id`, `body`, `created_at` | Post編集前本文の履歴 |
 | `comment_revisions` | `id`, `comment_id`, `editor_id`, `body`, `created_at` | Comment編集前本文の履歴 |
+| `search_events` | `id`, `user_id`, `query`, `result_count`, `searched_at` | 検索イベント |
+| `search_result_clicks` | `id`, `search_event_id`, `user_id`, `target_type`, `target_id`, `clicked_at` | 検索結果からのクリック |
 
 `auth.users` はSupabase Authが管理する認証ユーザーのテーブルである。
 
@@ -117,6 +119,8 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 | Post Helpful | ログイン済み全員 | 本人による1回のみ | 許可なし | 本人のみ |
 | Comment Helpful | ログイン済み全員 | 本人による1回のみ | 許可なし | 本人のみ |
 | Post / Comment revision | 許可なし | DB編集関数のみ | 許可なし | 許可なし |
+| Search event | 本人のみ | 本人のみ | 許可なし | 許可なし |
+| Search result click | 許可なし | 本人かつ本人の検索イベントに対してのみ | 許可なし | 許可なし |
 
 - Topic、Post、Commentの作成者IDは、DBトリガーにより更新できない。
 - Postの`topic_id`、Commentの`post_id`も、作成後に更新できない。
@@ -167,6 +171,10 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 検索結果の更新時に入力欄を作り直さず、検索中もフォーカスとキーボードを維持する。
 - Topic詳細のスマートフォンでは、検索バーの上方右側に「＋ 投稿する」ボタンを表示する。
 - 検索、投稿、戻る、進む、閉じるなどの操作アイコンには、単色SVGの`lucide-react`を使用する。アイコンだけで意味が伝わりにくい操作では文字ラベルも表示する。
+- 検索結果が確定した時点で、検索語、検索者、Topic・Post・Commentの合計件数、検索日時を`search_events`へ保存する。0件検索も保存する。
+- 同一ユーザーによる同じ検索語が再レンダリングやURL同期で連続して実行されても、重複記録しない。
+- `/search`内の結果カードを選んだ場合だけ、元の検索イベント、対象種類（topic / post / comment）、対象ID、クリック日時を`search_result_clicks`へ非同期保存する。通常画面のクリックは保存しない。
+- 一般ユーザー向けに検索履歴や検索ログを表示するUIは作らない。検索語とユーザーIDは個人の検索履歴になり得るため、今後の分析は基本的に集計値を中心に扱う。
 
 ### 制約
 
