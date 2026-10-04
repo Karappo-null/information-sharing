@@ -54,6 +54,8 @@
 | `topic_views` | `id`, `topic_id`, `user_id`, `viewed_at` | Topic詳細の閲覧履歴 |
 | `post_views` | `id`, `post_id`, `user_id`, `viewed_at` | Postカードの表示履歴 |
 
+`get_public_stats()`は、ログイン済みユーザーに8種類の集計値だけを返す`SECURITY DEFINER`関数である。個別のユーザーID、検索語、閲覧対象、日時は返さない。関数名に`public`を含むが、`authenticated`だけに実行権限を与え、未ログイン利用者は実行できない。
+
 `auth.users` はSupabase Authが管理する認証ユーザーのテーブルである。
 
 ### 関係
@@ -157,7 +159,15 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - `/topics/[id]` はTopic詳細とPost一覧。Post、Comment、画像、編集・削除、投稿用ボトムシートをここで使用する。
 - `/posts` は全Topicを横断したPost一覧。
 - `/search` はTopic、Post、Commentを横断して検索する画面。
+- `/stats` はShareBoard全体の累計統計を表示する画面。SidebarとDrawerから開ける。
 - TopicとPostの一覧項目は所属Topicの`/topics/[id]`へ移動する。Post単体ページは作成しない。
+
+### 統計
+
+- `/stats`では、ユーザー数、現在利用可能なTopic・Post・Comment数、Helpful数、Topic閲覧回数、Post表示回数、検索回数を表示する。
+- Topic・Post・Comment数は、それぞれ`deleted_at IS NULL`かつ`hidden_at IS NULL`のものだけを数える。PostとCommentは、親Topic（Commentは親Postも）が現在利用可能であることも条件に含める。
+- Helpful、Topic閲覧、Post表示、検索は、保存済みイベントの全期間累計を表示する。後から対象コンテンツが削除・非表示になっても、過去イベントは累計に含める。
+- 統計画面は集計値だけを表示し、個人を特定できる行動履歴や検索語は表示しない。
 
 ## 検索
 

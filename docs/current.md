@@ -25,6 +25,7 @@
 
 - 論理削除と運営非表示の画面側・DB側の実装を完了し、Supabase SQL Editorへの移行SQL適用とブラウザでの手動確認待ち。
 - スマホ／タブレット／PCの操作感を比較するため、共通ナビゲーションUIのv1試作を実装した。最終仕様としては未確定であり、実機確認後に見直す。
+- `/stats`の実装中。ログイン済みユーザーに集計値だけを返す`get_public_stats()`を追加し、SidebarとDrawerから統計画面を開けるようにする。Supabase SQL Editorへの移行SQL適用と画面での確認が必要。
 
 ## 判明している不具合
 
@@ -48,6 +49,8 @@
 
 Supabase SQL Editorで、論理削除・運営非表示の移行SQLを適用し、ブラウザと接続して操作・RLSを動作確認する。
 
+その後、統計用の`get_public_stats()`移行SQLを適用し、`/stats`で集計値が表示されることを確認する。
+
 ## 確認が必要な事項
 
 - Supabase DashboardのAuth設定が文書どおりか
@@ -58,3 +61,4 @@ Supabase SQL Editorで、論理削除・運営非表示の移行SQLを適用し�
 - `profiles.role`のDEFAULT・CHECK変更を適用済みか
 - Topic/Post閲覧・表示履歴のテーブル、関数、RLS、インデックスを適用済みか
 - 論理削除・運営非表示用の移行SQLを適用済みか
+- 統計用`get_public_stats()`関数の移行SQLを適用済みか
