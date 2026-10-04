@@ -13,7 +13,14 @@ create table public.topics (
   description text check (char_length(description) <= 280),
   author_id uuid not null default auth.uid() references public.profiles(id),
   created_at timestamptz not null default now(),
-  last_activity_at timestamptz not null default now()
+  last_activity_at timestamptz not null default now(),
+  deleted_at timestamptz,
+  deleted_by uuid references public.profiles(id),
+  hidden_at timestamptz,
+  hidden_by uuid references public.profiles(id),
+  hidden_reason text,
+  check ((deleted_at is null) = (deleted_by is null)),
+  check ((hidden_at is null) = (hidden_by is null))
 );
 create table public.posts (
   id uuid primary key default gen_random_uuid(),
@@ -21,7 +28,14 @@ create table public.posts (
   author_id uuid not null default auth.uid() references public.profiles(id),
   body text not null check (char_length(body) between 1 and 5000),
   created_at timestamptz not null default now(),
-  updated_at timestamptz
+  updated_at timestamptz,
+  deleted_at timestamptz,
+  deleted_by uuid references public.profiles(id),
+  hidden_at timestamptz,
+  hidden_by uuid references public.profiles(id),
+  hidden_reason text,
+  check ((deleted_at is null) = (deleted_by is null)),
+  check ((hidden_at is null) = (hidden_by is null))
 );
 create table public.comments (
   id uuid primary key default gen_random_uuid(),
@@ -29,7 +43,14 @@ create table public.comments (
   author_id uuid not null default auth.uid() references public.profiles(id),
   body text not null check (char_length(body) between 1 and 2000),
   created_at timestamptz not null default now(),
-  updated_at timestamptz
+  updated_at timestamptz,
+  deleted_at timestamptz,
+  deleted_by uuid references public.profiles(id),
+  hidden_at timestamptz,
+  hidden_by uuid references public.profiles(id),
+  hidden_reason text,
+  check ((deleted_at is null) = (deleted_by is null)),
+  check ((hidden_at is null) = (hidden_by is null))
 );
 create table public.post_images (
   id uuid primary key default gen_random_uuid(),
@@ -126,13 +147,68 @@ begin
   return new;
 end;
 $$;
+create or replace function public.update_topic_content(p_topic_id uuid, p_title text, p_description text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from public.topics where id = p_topic_id and deleted_at is null and hidden_at is null and (author_id = auth.uid() or public.is_admin())) then raise exception 'not authorized'; end if;
+  update public.topics set title = p_title, description = p_description where id = p_topic_id;
+end;
+$$;
+create or replace function public.soft_delete_topic(p_topic_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'not authorized'; end if;
+  update public.topics set deleted_at = now(), deleted_by = auth.uid() where id = p_topic_id and deleted_at is null;
+end;
+$$;
+create or replace function public.soft_delete_post(p_post_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from public.posts where id = p_post_id and deleted_at is null and (author_id = auth.uid() or public.is_admin())) then raise exception 'not authorized'; end if;
+  update public.posts set deleted_at = now(), deleted_by = auth.uid() where id = p_post_id;
+end;
+$$;
+create or replace function public.soft_delete_comment(p_comment_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from public.comments where id = p_comment_id and deleted_at is null and (author_id = auth.uid() or public.is_admin())) then raise exception 'not authorized'; end if;
+  update public.comments set deleted_at = now(), deleted_by = auth.uid() where id = p_comment_id;
+end;
+$$;
+create or replace function public.set_topic_hidden(p_topic_id uuid, p_reason text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'not authorized'; end if;
+  update public.topics set hidden_at = now(), hidden_by = auth.uid(), hidden_reason = nullif(trim(p_reason), '') where id = p_topic_id and hidden_at is null;
+end;
+$$;
+create or replace function public.set_post_hidden(p_post_id uuid, p_reason text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'not authorized'; end if;
+  update public.posts set hidden_at = now(), hidden_by = auth.uid(), hidden_reason = nullif(trim(p_reason), '') where id = p_post_id and hidden_at is null;
+end;
+$$;
+create or replace function public.set_comment_hidden(p_comment_id uuid, p_reason text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'not authorized'; end if;
+  update public.comments set hidden_at = now(), hidden_by = auth.uid(), hidden_reason = nullif(trim(p_reason), '') where id = p_comment_id and hidden_at is null;
+end;
+$$;
+create or replace function public.clear_topic_hidden(p_topic_id uuid)
+returns void language plpgsql security definer set search_path = public as $$ begin if not public.is_admin() then raise exception 'not authorized'; end if; update public.topics set hidden_at = null, hidden_by = null, hidden_reason = null where id = p_topic_id; end; $$;
+create or replace function public.clear_post_hidden(p_post_id uuid)
+returns void language plpgsql security definer set search_path = public as $$ begin if not public.is_admin() then raise exception 'not authorized'; end if; update public.posts set hidden_at = null, hidden_by = null, hidden_reason = null where id = p_post_id; end; $$;
+create or replace function public.clear_comment_hidden(p_comment_id uuid)
+returns void language plpgsql security definer set search_path = public as $$ begin if not public.is_admin() then raise exception 'not authorized'; end if; update public.comments set hidden_at = null, hidden_by = null, hidden_reason = null where id = p_comment_id; end; $$;
 create or replace function public.update_post_with_revision(p_post_id uuid, p_body text)
 returns void language plpgsql security definer set search_path = public as $$
 declare previous_body text;
 begin
   select body into previous_body from public.posts where id = p_post_id;
   if not found then raise exception 'post not found'; end if;
-  if not exists (select 1 from public.posts where id = p_post_id and (author_id = auth.uid() or public.is_admin())) then raise exception 'not authorized'; end if;
+  if not exists (select 1 from public.posts where id = p_post_id and deleted_at is null and hidden_at is null and (author_id = auth.uid() or public.is_admin())) then raise exception 'not authorized'; end if;
   if previous_body is distinct from p_body then
     insert into public.post_revisions (post_id, editor_id, body) values (p_post_id, auth.uid(), previous_body);
     update public.posts set body = p_body, updated_at = now() where id = p_post_id;
@@ -145,7 +221,7 @@ declare previous_body text;
 begin
   select body into previous_body from public.comments where id = p_comment_id;
   if not found then raise exception 'comment not found'; end if;
-  if not exists (select 1 from public.comments where id = p_comment_id and (author_id = auth.uid() or public.is_admin())) then raise exception 'not authorized'; end if;
+  if not exists (select 1 from public.comments where id = p_comment_id and deleted_at is null and hidden_at is null and (author_id = auth.uid() or public.is_admin())) then raise exception 'not authorized'; end if;
   if previous_body is distinct from p_body then
     insert into public.comment_revisions (comment_id, editor_id, body) values (p_comment_id, auth.uid(), previous_body);
     update public.comments set body = p_body, updated_at = now() where id = p_comment_id;
@@ -156,11 +232,41 @@ revoke all on function public.update_post_with_revision(uuid, text) from public;
 revoke all on function public.update_comment_with_revision(uuid, text) from public;
 grant execute on function public.update_post_with_revision(uuid, text) to authenticated;
 grant execute on function public.update_comment_with_revision(uuid, text) to authenticated;
+create or replace function public.get_topic_posts_for_display(p_topic_id uuid)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare result jsonb;
+begin
+  if auth.uid() is null or not exists (select 1 from public.topics where id = p_topic_id and (public.is_admin() or (deleted_at is null and hidden_at is null))) then raise exception 'not authorized'; end if;
+  select coalesce(jsonb_agg(post_row order by (post_row ->> 'created_at') desc), '[]'::jsonb) into result
+  from (
+    select jsonb_build_object(
+      'id', p.id, 'topic_id', p.topic_id,
+      'author_id', case when public.is_admin() or p.hidden_at is null then p.author_id else null end,
+      'body', case when public.is_admin() or p.hidden_at is null then p.body else 'この投稿は運営者により非表示になっています。' end,
+      'created_at', p.created_at, 'updated_at', p.updated_at,
+      'is_hidden', p.hidden_at is not null, 'is_deleted', p.deleted_at is not null,
+      'profiles', case when public.is_admin() or p.hidden_at is null then jsonb_build_object('id', profile.id, 'display_name', profile.display_name, 'role', profile.role) else null end,
+      'topics', jsonb_build_object('id', topic.id, 'title', topic.title),
+      'post_images', case when public.is_admin() or p.hidden_at is null then coalesce((select jsonb_agg(jsonb_build_object('id', image.id, 'storage_path', image.storage_path)) from public.post_images image where image.post_id = p.id), '[]'::jsonb) else '[]'::jsonb end,
+      'comments', case when not public.is_admin() and p.hidden_at is not null then '[]'::jsonb else coalesce((select jsonb_agg(jsonb_build_object('id', c.id, 'post_id', c.post_id, 'author_id', case when public.is_admin() or c.hidden_at is null then c.author_id else null end, 'body', case when public.is_admin() or c.hidden_at is null then c.body else 'このコメントは運営者により非表示になっています。' end, 'created_at', c.created_at, 'updated_at', c.updated_at, 'is_hidden', c.hidden_at is not null, 'is_deleted', c.deleted_at is not null, 'profiles', case when public.is_admin() or c.hidden_at is null then jsonb_build_object('id', cp.id, 'display_name', cp.display_name, 'role', cp.role) else null end) order by c.created_at desc) from public.comments c join public.profiles cp on cp.id = c.author_id where c.post_id = p.id and (public.is_admin() or c.deleted_at is null)), '[]'::jsonb) end
+    ) as post_row
+    from public.posts p
+    join public.profiles profile on profile.id = p.author_id
+    join public.topics topic on topic.id = p.topic_id
+    where p.topic_id = p_topic_id and (public.is_admin() or p.deleted_at is null)
+  ) rows;
+  return result;
+end;
+$$;
+revoke all on function public.get_topic_posts_for_display(uuid) from public;
+grant execute on function public.get_topic_posts_for_display(uuid) to authenticated;
+revoke all on function public.update_topic_content(uuid, text, text), public.soft_delete_topic(uuid), public.soft_delete_post(uuid), public.soft_delete_comment(uuid), public.set_topic_hidden(uuid, text), public.set_post_hidden(uuid, text), public.set_comment_hidden(uuid, text), public.clear_topic_hidden(uuid), public.clear_post_hidden(uuid), public.clear_comment_hidden(uuid) from public;
+grant execute on function public.update_topic_content(uuid, text, text), public.soft_delete_topic(uuid), public.soft_delete_post(uuid), public.soft_delete_comment(uuid), public.set_topic_hidden(uuid, text), public.set_post_hidden(uuid, text), public.set_comment_hidden(uuid, text), public.clear_topic_hidden(uuid), public.clear_post_hidden(uuid), public.clear_comment_hidden(uuid) to authenticated;
 create or replace function public.record_topic_view(p_topic_id uuid)
 returns integer language plpgsql security definer set search_path = public as $$
 declare total_count integer;
 begin
-  if auth.uid() is null or not exists (select 1 from public.topics where id = p_topic_id) then raise exception 'not authorized'; end if;
+  if auth.uid() is null or not exists (select 1 from public.topics where id = p_topic_id and (public.is_admin() or (deleted_at is null and hidden_at is null))) then raise exception 'not authorized'; end if;
   perform pg_advisory_xact_lock(hashtext(p_topic_id::text || auth.uid()::text));
   if not exists (select 1 from public.topic_views where topic_id = p_topic_id and user_id = auth.uid() and viewed_at >= now() - interval '1 minute') then insert into public.topic_views (topic_id, user_id) values (p_topic_id, auth.uid()); end if;
   select count(*) into total_count from public.topic_views where topic_id = p_topic_id;
@@ -171,7 +277,7 @@ create or replace function public.record_post_view(p_post_id uuid)
 returns integer language plpgsql security definer set search_path = public as $$
 declare total_count integer;
 begin
-  if auth.uid() is null or not exists (select 1 from public.posts where id = p_post_id) then raise exception 'not authorized'; end if;
+  if auth.uid() is null or not exists (select 1 from public.posts where id = p_post_id and (public.is_admin() or (deleted_at is null and hidden_at is null))) then raise exception 'not authorized'; end if;
   perform pg_advisory_xact_lock(hashtext(p_post_id::text || auth.uid()::text));
   if not exists (select 1 from public.post_views where post_id = p_post_id and user_id = auth.uid() and viewed_at >= now() - interval '1 minute') then insert into public.post_views (post_id, user_id) values (p_post_id, auth.uid()); end if;
   select count(*) into total_count from public.post_views where post_id = p_post_id;
@@ -220,34 +326,32 @@ alter table public.search_result_clicks enable row level security;
 alter table public.topic_views enable row level security;
 alter table public.post_views enable row level security;
 create policy "Authenticated users read profiles" on public.profiles for select to authenticated using (true);
-create policy "Authenticated users read topics" on public.topics for select to authenticated using (true);
+create policy "Users read active topics and admins read all topics" on public.topics for select to authenticated using (public.is_admin() or (deleted_at is null and hidden_at is null));
 create policy "Authenticated users create topics" on public.topics for insert to authenticated with check (author_id = auth.uid());
-create policy "Authors and admins edit topics" on public.topics for update to authenticated using (author_id = auth.uid() or public.is_admin()) with check (author_id = auth.uid() or public.is_admin());
-create policy "Admins delete topics" on public.topics for delete to authenticated using (public.is_admin());
-create policy "Authenticated users read posts" on public.posts for select to authenticated using (true);
-create policy "Authenticated users create posts" on public.posts for insert to authenticated with check (author_id = auth.uid());
-create policy "Authors and admins delete posts" on public.posts for delete to authenticated using (author_id = auth.uid() or public.is_admin());
-create policy "Authenticated users read comments" on public.comments for select to authenticated using (true);
-create policy "Authenticated users create comments" on public.comments for insert to authenticated with check (author_id = auth.uid());
-create policy "Authors and admins delete comments" on public.comments for delete to authenticated using (author_id = auth.uid() or public.is_admin());
-create policy "Authenticated users read image records" on public.post_images for select to authenticated using (true);
-create policy "Post authors add image records" on public.post_images for insert to authenticated with check (exists (select 1 from public.posts where id = post_id and author_id = auth.uid()));
+create policy "Users read active posts and admins read all posts" on public.posts for select to authenticated using (public.is_admin() or (deleted_at is null and hidden_at is null and exists (select 1 from public.topics where id = topic_id and deleted_at is null and hidden_at is null)));
+create policy "Authenticated users create posts in active topics" on public.posts for insert to authenticated with check (author_id = auth.uid() and exists (select 1 from public.topics where id = topic_id and deleted_at is null and hidden_at is null));
+create policy "Users read active comments and admins read all comments" on public.comments for select to authenticated using (public.is_admin() or (deleted_at is null and hidden_at is null and exists (select 1 from public.posts where id = post_id and deleted_at is null and hidden_at is null)));
+create policy "Authenticated users create comments on active posts" on public.comments for insert to authenticated with check (author_id = auth.uid() and exists (select 1 from public.posts where id = post_id and deleted_at is null and hidden_at is null));
+create policy "Users read images of active posts and admins read all images" on public.post_images for select to authenticated using (public.is_admin() or exists (select 1 from public.posts where id = post_id and deleted_at is null and hidden_at is null));
+create policy "Post authors add image records" on public.post_images for insert to authenticated with check (exists (select 1 from public.posts where id = post_id and deleted_at is null and hidden_at is null and author_id = auth.uid()));
 create policy "Admins add image records" on public.post_images for insert to authenticated with check (public.is_admin());
-create policy "Post authors and admins delete image records" on public.post_images for delete to authenticated using (exists (select 1 from public.posts where id = post_id and (author_id = auth.uid() or public.is_admin())));
-create policy "Authenticated users read post helpful" on public.post_helpful for select to authenticated using (true);
-create policy "Users add post helpful" on public.post_helpful for insert to authenticated with check (user_id = auth.uid());
+create policy "Post authors and admins delete image records" on public.post_images for delete to authenticated using (exists (select 1 from public.posts where id = post_id and deleted_at is null and hidden_at is null and (author_id = auth.uid() or public.is_admin())));
+create policy "Users read helpful for active posts and admins read all" on public.post_helpful for select to authenticated using (public.is_admin() or exists (select 1 from public.posts where id = post_id and deleted_at is null and hidden_at is null));
+create policy "Users add post helpful" on public.post_helpful for insert to authenticated with check (user_id = auth.uid() and exists (select 1 from public.posts where id = post_id and deleted_at is null and hidden_at is null));
 create policy "Users remove their own post helpful" on public.post_helpful for delete to authenticated using (user_id = auth.uid());
-create policy "Authenticated users read comment helpful" on public.comment_helpful for select to authenticated using (true);
-create policy "Users add comment helpful" on public.comment_helpful for insert to authenticated with check (user_id = auth.uid());
+create policy "Users read helpful for active comments and admins read all" on public.comment_helpful for select to authenticated using (public.is_admin() or exists (select 1 from public.comments where id = comment_id and deleted_at is null and hidden_at is null));
+create policy "Users add comment helpful" on public.comment_helpful for insert to authenticated with check (user_id = auth.uid() and exists (select 1 from public.comments where id = comment_id and deleted_at is null and hidden_at is null));
 create policy "Users remove their own comment helpful" on public.comment_helpful for delete to authenticated using (user_id = auth.uid());
 create policy "Users read their own search events" on public.search_events for select to authenticated using (user_id = auth.uid());
 create policy "Users create their own search events" on public.search_events for insert to authenticated with check (user_id = auth.uid());
 create policy "Users create their own search result clicks" on public.search_result_clicks for insert to authenticated with check (user_id = auth.uid() and exists (select 1 from public.search_events where id = search_event_id and user_id = auth.uid()));
+create policy "Admins read post revisions" on public.post_revisions for select to authenticated using (public.is_admin());
+create policy "Admins read comment revisions" on public.comment_revisions for select to authenticated using (public.is_admin());
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('post-images', 'post-images', false, 31457280, array['image/webp'])
 on conflict (id) do update set public = false, file_size_limit = 31457280, allowed_mime_types = array['image/webp'];
-create policy "Authenticated users read post images" on storage.objects for select to authenticated using (bucket_id = 'post-images');
+create policy "Users read images of active posts and admins read all images" on storage.objects for select to authenticated using (bucket_id = 'post-images' and (public.is_admin() or exists (select 1 from public.post_images image join public.posts post on post.id = image.post_id where image.storage_path = name and post.deleted_at is null and post.hidden_at is null)));
 create policy "Users upload their own post images" on storage.objects for insert to authenticated with check (bucket_id = 'post-images' and (storage.foldername(name))[1] = (select auth.uid()::text) and storage.extension(name) = 'webp');
 create policy "Owners and admins delete post images" on storage.objects for delete to authenticated using (bucket_id = 'post-images' and (owner_id = (select auth.uid()::text) or public.is_admin()));
 
