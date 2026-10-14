@@ -9,8 +9,9 @@
 - Topicの作成・作成者本人または管理者による編集・管理者による削除
 - Postの作成・投稿者本人または管理者による編集・削除
 - ホーム・Topic一覧・Topic詳細・Post一覧・検索・統計から開ける共通投稿ボトムシート。関連Topicは任意で、Topic詳細では開いているTopicを初期選択する。選択解除も可能。
-- 未分類Postの一覧・検索・その場での本文／画像／Comment表示、adminによるTopic分類変更用RPCとUI
-- Post / Commentの編集・リンクコピー・論理削除・admin運営非表示を集約する「…」メニュー
+- 分類済み／未分類共通のPost詳細`/posts/[id]`と、Post／Commentの恒久リンク
+- Postカードからの詳細遷移、Commentアンカー移動、Helpful・画像・Comment・編集等の既存処理の再利用
+- Post / Commentの操作を集約する「…」メニュー。memberとadminはTopic分類変更・Post／Comment運営非表示を実行できる
 - Postへの画像添付・削除・拡大表示（ブラウザでデコード可能な画像を30MBまで受け付け、WebPへ最適化）
 - PostとCommentへのHelpfulの記録・取り消し・件数表示（自分の投稿・コメントも対象）
 - PostとCommentの編集日時表示、編集前本文の履歴保存
@@ -21,10 +22,12 @@
 - admin向けの削除済み・非表示状態バッジと、一般ユーザー向けの運営非表示プレースホルダー表示
 - Post編集画面での画像追加、削除予定、保存前プレビューの取り消し
 - Postへの一段階コメント・編集・削除
-- `user` / `member` / `admin` によるロール管理とRLS（現時点で`user`と`member`は同じ一般ユーザー権限）
+- `user`（一般ユーザー）／`member`（研究メンバー・限定運営）／`admin`（管理者）。memberの追加権限はPost分類とPost／Comment非表示・解除で、他人の本文編集・削除は許可しない
 - SupabaseのDB、Storage、RLSを作成するSQL
 
 ## 現在作業中の内容
+
+- Post詳細とmemberの限定運営を実装。`supabase/migrations/20261014_member_moderation_and_post_detail.sql`は実DB未適用。実DBのrole制約は直接取得できておらず、移行SQLの先頭で確認して不整合なら停止する。SQL適用後に3roleでの操作・RLS確認が必要。
 
 - Topic任意化と操作メニュー共通化を実装。`supabase/migrations/20261014_optional_post_topic.sql`は実Supabaseへ未適用。SQL適用後、未分類投稿・分類変更・権限・画像・コメントを実環境で確認する。
 
@@ -45,14 +48,16 @@
 
 ## 現在の課題
 
-- 未分類Post / Commentの詳細URLは未実装。リンクコピーは無効にし、一覧・検索からその場でPostを開く。Post詳細ページのURL設計は今後の決定事項。
+- Post詳細／Commentアンカーの実画面動作と、memberが非表示内容を確認・解除できることの実DB確認が必要。
 
 - 2026-09-19に`origin/main`の未取り込み2コミットを取り込み、PostとCommentの表示順を新しい順に統一した。取り込み前の変更は`backup-docs-and-profile-query`ブランチにも保存されている。
 - 画像のStorageファイル削除は画面操作で行う。ネットワーク失敗時に孤立ファイルが残る可能性への対策は未実装。
 - Topic更新と、管理者による他ユーザーPostへの画像追加に必要なRLS変更を`supabase/schema.sql`へ反映した。現在使用中のSupabaseプロジェクトへの適用状況は未確認。
-- 新規登録のrole既定値を`user`へ変更し、既存の`member`は開発メンバーの識別として残す。
+- 新規登録のrole既定値は`user`。既存`member`を研究メンバー／限定運営として使用し、ユーザーのrole値は今回の移行では変更しない。
 
 ## 次に行う予定の作業
+
+Topic任意化の移行SQLが適用済みであることを確認した後、`20261014_member_moderation_and_post_detail.sql`をSQL Editorで実行する。Post詳細の表示とリンク、user／member／adminの権限の違いを確認する。
 
 既存の論理削除・統計のDB変更が適用済みであることを確認した後、`supabase/migrations/20261014_optional_post_topic.sql`をSQL Editorで実行し、Topicなしでの投稿、admin分類変更、権限別操作メニューを確認する。
 

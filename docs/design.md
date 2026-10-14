@@ -76,7 +76,7 @@ posts      1 ─ * post_views
 - 通常のTopic・Post削除は論理削除であり、配下データや画像は保持する。DB管理上で物理DELETEを実行した場合には、既存の外部キーの`ON DELETE CASCADE`が働く。
 - Post編集中に画像だけを削除する場合は、Storageファイルを削除してから画像レコードを削除する。
 - `topics.last_activity_at` はTopic作成時、Topic付きPost新規作成時、Topic内PostへのComment新規作成時に更新される。未分類Postの作成・Comment追加ではTopicを更新しない。
-- adminがPostの分類を変更した場合、変更先Topicがあれば現在日時で活動更新する。同じ分類への保存、Topic指定の解除、本文編集・削除・非表示では更新しない。変更元Topicの日時は巻き戻さない。
+- memberまたはadminがPostの分類を変更した場合、変更先Topicがあれば現在日時で活動更新する。同じ分類への保存、Topic指定の解除、本文編集・削除・非表示では更新しない。変更元Topicの日時は巻き戻さない。
 
 ## 認証
 
@@ -106,7 +106,10 @@ posts      1 ─ * post_views
 
 - `profiles.role` は `user`、`member`、または`admin`。
 - 新規登録者の既定値は `user`。
-- 既存の`member`は開発メンバーの識別として残す。現時点では`member`と`user`は同じ一般ユーザー権限であり、`admin`だけを管理者として扱う。
+- `user`は一般ユーザー、`member`は研究メンバー／限定運営、`admin`は管理者。`moderator`などの新しいroleは追加しない。
+- `public.can_moderate()`はmemberまたはadminを判定する。PostのTopic分類変更とPost / Commentの運営非表示・解除だけに使い、他人の本文編集・削除、Topicの削除・非表示、role変更に流用しない。
+- memberは本人の本文編集・削除権限を通常userと同様に持つ。他人の本文編集・削除やユーザー管理はできない。Topic作成は従来どおりログイン済み全員が可能。
+- memberは運営非表示のPost・Commentと画像を確認して解除できる。論理削除済みの確認やrevision閲覧はadminだけに維持する。Topic自体が削除・非表示の場合はmemberから配下データへ到達できない。
 - `public.is_admin()` が、ログイン中のユーザーが管理者かをDB側で判定する。
 - 画面は管理者にのみTopic削除ボタンを表示する。
 - PostとCommentでは、本人または管理者に編集・削除操作を表示する。
@@ -131,7 +134,8 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 | Topic / Post view | 許可なし | DB閲覧記録関数のみ | 許可なし | 許可なし |
 
 - Topic、Post、Commentの作成者IDは、DBトリガーにより更新できない。
-- Postの`topic_id`はadminだけが`set_post_topic()`で変更できる。一般ユーザーには直接UPDATEポリシーを追加せず、トリガーでも一般ユーザーの分類変更を拒否する。Commentの`post_id`は作成後に変更できない。
+- Postの`topic_id`はmemberまたはadminだけが`set_post_topic()`で変更できる。直接UPDATEポリシーは追加せず、分類変更用RPCとトリガーの両方で制限する。本文編集用RPCは引き続き本人またはadminだけを許可する。Commentの`post_id`は作成後に変更できない。
+- 非表示・解除は専用RPCで行う。`hidden_by`は実行者の`auth.uid()`で設定し、直接APIによるhidden系カラムの更新は許可しない。解除時はhidden系3列をNULLへ戻す。
 
 ### 要確認
 
@@ -159,9 +163,11 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - `/topics` は全Topic一覧。Topic作成はこの画面から行う。
 - `/topics/[id]` はTopic詳細とPost一覧。Post、Comment、画像、編集・削除、投稿用ボトムシートをここで使用する。
 - `/posts` は全Topicを横断したPost一覧。
+- `/posts/[id]` はPost詳細。分類済み・未分類のどちらも、Topic、本文、画像、投稿者、作成／編集日時、Helpful、表示回数、Comment、操作メニューを既存Postカードで表示する。Topic名からTopic詳細へ移動できる。
 - `/search` はTopic、Post、Commentを横断して検索する画面。
 - `/stats` はShareBoard全体の累計統計を表示する画面。SidebarとDrawerから開ける。
-- 分類済みPostの一覧項目は所属Topicの`/topics/[id]`へ移動する。未分類Postは一覧からその場で既存Postカードを使った表示を開き、本文・画像・Comment等を確認できる。Post単体ページは作成しない。
+- Home・Post一覧・検索結果・Topic詳細のPostカードは`/posts/[id]`へ移動する。Helpful、メニュー、画像、Comment、入力フォーム等の操作ではカード遷移を起こさない。
+- Postの標準URLは`/posts/[id]`、Commentは`/posts/[postId]#comment-[commentId]`。Topic分類の変更・解除によってURLは変化しない。Commentアンカーは詳細データ取得後に該当要素へスクロールする。
 
 ### 統計
 
@@ -179,8 +185,8 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 入力後400ms待ってから検索し、空欄では検索しない。
 - Topicは`last_activity_at`、PostとCommentは`created_at`の新しい順で表示する。
 - Comment結果では、所属Topic、親Postの本文の一部、Comment本文、投稿者、投稿日時を表示する。
-- Topic結果はTopic詳細へ、Post結果は`#post-[postId]`、Comment結果は`#comment-[commentId]`を付けて所属Topic詳細へ移動する。
-- 未分類PostとそのCommentも検索する。所属Topicは「未分類」と表示し、結果を選ぶとその場で親Postを開く。安定した詳細URLが存在しないため、未分類のリンクコピーは未対応。
+- Topic結果はTopic詳細へ、Post結果はPost詳細へ、Comment結果はPost詳細のCommentアンカーへ移動する。
+- 未分類PostとそのCommentも検索する。所属Topicは「未分類」と表示し、分類済みと同じPost詳細・Commentリンクを使用する。
 - 検索入力欄は共通コンポーネントを使用する。PCではヘッダーに常設し、スマートフォンではすべてのページの下部に固定表示する。ヘッダーのナビゲーションに「検索」リンクは置かない。
 - `/search` は検索結果を表示する専用ページであり、専用の検索入力欄は置かない。
 - 入力停止後400msで自動検索する。Enterまたは検索キーの操作は必須ではない。
@@ -209,7 +215,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - Post作成時とPost編集時に画像を添付できる。
 - Topicは必須ではない。未分類Postも通常のPostとしてHome・Post一覧・検索・Helpful・表示回数・Comment・画像の対象になる。
 - Topicはユーザーが書く本文とは別の分類情報として扱う。Tagも将来は分類情報として扱う方針だが、今回Tagのテーブル・UIは実装しない。
-- adminは有効なPostの「…」メニューから関連Topicを変更でき、Topicを外して未分類に戻すこともできる。削除・非表示のPostは通常の分類変更対象外。
+- memberとadminは有効なPostの「…」メニューから関連Topicを変更でき、Topicを外して未分類に戻すこともできる。削除・非表示のPostは通常の分類変更対象外。
 - Post本文を編集すると、編集前の本文と編集者を`post_revisions`に追加し、`updated_at`を更新する。本文が変わらない保存では履歴と`updated_at`を更新しない。
 - 未編集のPostは`updated_at`が`null`である。
 - ログイン後は、ホーム、Topic一覧、Topic詳細、Post一覧、検索、統計から共通の「投稿する」ボタンで投稿用ボトムシートを開ける。スマホ・タブレットでは下部検索バーの上方右側、PCでは画面下部中央に配置する。Post一覧の末尾には投稿フォームを常設しない。
@@ -222,8 +228,9 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 右上のLucide「…」ボタンで共通メニューを開く。外側クリック、Escape、項目選択で閉じられ、キーボードでも項目を選べる。
 - 一般ユーザーが他人のコンテンツを見る場合は「リンクをコピー」。本人には「編集」「リンクをコピー」「削除」を表示する。
 - adminには編集・リンクコピー・運営非表示（または解除）・削除を表示する。Postだけに「トピックを変更」を追加する。
+- memberにはPostの「トピックを変更」とPost / Commentの「運営非表示（または解除）」を追加する。他人の編集・削除は表示せず、本人のコンテンツだけに編集・削除を表示する。
 - 削除済み・非表示済みの編集・分類変更は禁止。adminの非表示解除操作と状態バッジは維持する。一般ユーザー向け非表示プレースホルダーには操作を出さない。
-- リンクコピーは分類済みPostのTopicアンカーURLとCommentアンカーURLで行う。未分類はコピー項目を無効にし、詳細URL未対応であることを説明する。仮のURLは生成しない。
+- リンクコピーはすべてのPostで`/posts/[id]`、Commentで`/posts/[postId]#comment-[commentId]`を使用する。既存のTopic内アンカー要素は引き続き保持する。
 - 投稿画像の削除は「編集」内で行い、保存時に確定する。
 
 ## 閲覧・表示回数
@@ -264,9 +271,9 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 
 - Topic、Post、Commentには論理削除用の`deleted_at`、`deleted_by`と、運営非表示用の`hidden_at`、`hidden_by`、`hidden_reason`を保持する。
 - 通常の削除操作は、既存の削除権限を維持したまま論理削除用RPCを呼ぶ。本文を空文字へ変更せず、関連する画像、Helpful、編集履歴、閲覧履歴も残す。
-- adminだけが運営非表示・解除用RPCを実行できる。Topicはトピック詳細の「運営管理」欄、Post・Commentは各カードの「…」メニューから非表示・解除を行える。削除・非表示だけでは`last_activity_at`を更新しない。
+- Topicの運営非表示・解除はadminだけが実行できる。Post / Commentではmemberとadminが実行できる。Topicは詳細の「運営管理」欄、Post・Commentは各カードの「…」メニューから操作する。削除・非表示だけでは`last_activity_at`を更新しない。
 - 通常ユーザーのRLSは有効なTopic/Post/Commentだけを直接取得できる。Topic詳細では専用RPCが、非表示Post/Commentを本文・投稿者・画像なしのプレースホルダーに変換して返す。
-- 未分類投稿の表示と一覧からの編集開始時には認証必須の`get_post_for_display()`で1件を取得する。Topic未設定を許可しつつ、削除・非表示や親Topicの利用可否を判定し、非表示Commentをプレースホルダーにする。
+- Post詳細と一覧からの編集開始時には認証必須の`get_post_for_display()`で1件を取得する。Topic未設定を許可しつつ、削除や親Topicの利用可否を判定する。一般userには非表示Post / Commentをプレースホルダーとして返し、元本文・投稿者・画像は返さない。memberとadminには運営確認用の元データを返すが、削除済みデータはadminだけに返す。
 - adminはRLS上、削除済み・非表示済みの元データとrevisionを確認できる。
 
 ### 制約
@@ -366,7 +373,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 ## 未決定事項・要確認事項
 
 - 画像レコードの表示順を仕様として固定するか
-- 未分類Post・Commentの安定した詳細URL（今回は未対応）
+- 実Supabaseのrole制約と今回の限定運営用移行SQLの適用状況。リポジトリではtext型のCHECKがuser/member/adminを許可し、移行SQLはその前提を実行時に検証する。
 - Topic分類変更の履歴を保存するか（今回は本文revisionのみを維持）
 - Vercelへの公開時のURL、環境変数、本番運用
 - 新規登録を停止する具体的な時期と、招待制などへ変更するか

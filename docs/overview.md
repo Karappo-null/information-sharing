@@ -39,12 +39,13 @@ Topicの具体的な用途や、既存のどの手段を置き換えるかは未
 - 表示名の登録と表示
 - Topicの作成・編集・管理者による削除
 - Postの作成・編集・削除
-- Topicを選ばない投稿と、adminによる投稿後のTopic分類変更
+- Topicを選ばない投稿と、member／adminによる投稿後のTopic分類変更
+- 分類に依存しないPost詳細・Commentの恒久リンク
 - Post・Commentの低頻度操作をまとめた「…」メニュー
 - Postへの画像添付
 - Postへの一段階コメント
 - Topic、Post、Commentを対象とした横断検索
-- 一般ユーザーと管理者の区別
+- 一般user・研究メンバーmember（限定運営）・adminの区別
 
 ## 使用技術
 
