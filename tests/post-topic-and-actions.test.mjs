@@ -33,6 +33,44 @@ function actions(name, content, role = "user", owner = false, parentInactive = f
 }
 const content = { id: "content", author_id: "author", topic_id: "topic", post_id: "post" };
 
+test("Operation errors retain the DB code and message, not sensitive details", () => {
+  const message = getFunction("operationErrorMessage", {});
+  assert.equal(message("失敗", { code: "42501", message: "permission denied", details: "private row", hint: "internal" }), "失敗（42501: permission denied）");
+  assert.equal(message("失敗", { message: "Failed to fetch" }), "失敗（Failed to fetch）");
+  for (const error of [null, undefined, "unknown", {}, { message: 123 }]) assert.equal(message("失敗", error), "失敗");
+});
+
+test("Member moderation failures surface RPC errors and always release busy state", async () => {
+  for (const target of ["post", "comment"]) {
+    for (const hidden of [false, true]) {
+      const calls = [], notices = [], busyStates = [];
+      const context = {
+        canModerate: true, busy: false, window: { prompt: () => "理由" },
+        supabase: { rpc: async (name, args) => { calls.push([name, args]); return { error: { code: "P0001", message: "not authorized" } }; } },
+        setBusy: (value) => busyStates.push(value), setNotice: (value) => notices.push(value),
+        operationErrorMessage: getFunction("operationErrorMessage", {}),
+        refreshCurrentPage: async () => assert.fail("Failed RPC must not refresh"),
+      };
+      await getFunction("moderateContent", context)(target, "target-id", hidden);
+      assert.equal(calls[0][0], `${hidden ? "clear" : "set"}_${target}_hidden`);
+      assert.equal(calls[0][1][`p_${target}_id`], "target-id");
+      assert(notices[0].includes("P0001: not authorized"));
+      assert.deepEqual(busyStates, [true, false]);
+    }
+  }
+  const notices = [], busyStates = [];
+  await getFunction("savePostTopic", {
+    canModerate: true, busy: false, changingTopicPost: { id: "post" }, changingTopicId: "",
+    supabase: { rpc: async () => ({ error: { code: "42501", message: "permission denied" } }) },
+    setBusy: (value) => busyStates.push(value), setNotice: (value) => notices.push(value),
+    operationErrorMessage: getFunction("operationErrorMessage", {}),
+    setChangingTopicPost: () => assert.fail("Failed save must retain dialog"),
+    refreshCurrentPage: async () => assert.fail("Failed RPC must not refresh"),
+  })({ preventDefault() {} });
+  assert(notices[0].includes("42501: permission denied"));
+  assert.deepEqual(busyStates, [true, false]);
+});
+
 test("Post menus distinguish other users, owners and admins", () => {
   assert.deepEqual(actions("PostMenu", content).map((x) => x.label), ["リンクをコピー"]);
   assert.deepEqual(actions("PostMenu", content, "user", true).map((x) => x.label), ["編集", "リンクをコピー", "削除"]);

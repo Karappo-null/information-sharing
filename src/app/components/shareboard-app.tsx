@@ -42,6 +42,16 @@ const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 const supabase = url && key ? createBrowserClient(url, key) : null;
 const bucket = "post-images";
 
+function operationErrorMessage(fallback: string, error: unknown): string {
+  if (!error || typeof error !== "object") return fallback;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  const reason = typeof message === "string" ? message.trim() : "";
+  if (!reason) return fallback;
+  const errorCode = typeof code === "string" && code ? `${code}: ` : "";
+  // Keep the returned reason, but never include row details or request/session data.
+  return `${fallback}（${errorCode}${reason}）`;
+}
+
 export default function ShareboardApp({ page, topicId, postId, initialQuery = "" }: { page: PageKind; topicId?: string; postId?: string; initialQuery?: string }) {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
@@ -211,7 +221,7 @@ export default function ShareboardApp({ page, topicId, postId, initialQuery = ""
       const { error } = await supabase.rpc(hidden ? `clear_${target}_hidden` : `set_${target}_hidden`, hidden ? { [key]: id } : { [key]: id, p_reason: reason });
       if (error) throw error;
       await refreshCurrentPage();
-    } catch { setNotice("運営非表示の更新に失敗しました。"); }
+    } catch (error) { setNotice(operationErrorMessage("運営非表示の更新に失敗しました。", error)); }
     finally { setBusy(false); }
   }
   async function openTopicChange(post: Post) {
@@ -235,7 +245,7 @@ export default function ShareboardApp({ page, topicId, postId, initialQuery = ""
       setChangingTopicPost(null);
       await refreshCurrentPage();
       setNotice("関連トピックを変更しました。");
-    } catch { setNotice("関連トピックを変更できませんでした。"); }
+    } catch (error) { setNotice(operationErrorMessage("関連トピックを変更できませんでした。", error)); }
     finally { setBusy(false); }
   }
 

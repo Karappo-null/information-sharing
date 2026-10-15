@@ -1,6 +1,6 @@
 # 現在の開発状態
 
-最終更新: 2026-10-14
+最終更新: 2026-10-16
 
 ## 現在実装済みの機能
 
@@ -27,7 +27,7 @@
 
 ## 現在作業中の内容
 
-- Post詳細とmemberの限定運営を実装。`supabase/migrations/20261014_member_moderation_and_post_detail.sql`は実DB未適用。実DBのrole制約は直接取得できておらず、移行SQLの先頭で確認して不整合なら停止する。SQL適用後に3roleでの操作・RLS確認が必要。
+- Post詳細とmemberの限定運営を実装。2026-10-16にユーザーから`supabase/migrations/20261014_member_moderation_and_post_detail.sql`適用後の関数定義と、memberの操作不具合が解消したとの報告を受けた。3roleの権限拒否を含む網羅的な実DB確認は別途必要。
 
 - Topic任意化と操作メニュー共通化を実装。`supabase/migrations/20261014_optional_post_topic.sql`は実Supabaseへ未適用。SQL適用後、未分類投稿・分類変更・権限・画像・コメントを実環境で確認する。
 
@@ -44,6 +44,7 @@
 
 ### 要確認
 
+- member操作の不具合は2026-10-16に解消報告あり。実DBの操作RPCとTopic変更トリガーがadmin限定の旧定義だったことが原因。member移行SQL適用後、can_moderate()と非表示RPCの更新を提供された定義で確認し、ユーザーから操作成功の報告を受けた。旧定義が残っていた経緯は未確認。アプリには失敗理由を確認するエラー表示とテストを追加済み。
 - 画像アップロード・削除、RLS、Supabase Auth設定を現在のSupabaseプロジェクトでどこまで検証済みかは、ソースコードからは判定できない。
 
 ## 現在の課題
@@ -57,7 +58,7 @@
 
 ## 次に行う予定の作業
 
-Topic任意化の移行SQLが適用済みであることを確認した後、`20261014_member_moderation_and_post_detail.sql`をSQL Editorで実行する。Post詳細の表示とリンク、user／member／adminの権限の違いを確認する。
+member移行SQLは適用後の解消報告を受領済み。引き続きPost詳細の表示とリンク、user／member／adminの権限の違い（他人の本文編集・削除等の拒否も含む）を確認する。
 
 既存の論理削除・統計のDB変更が適用済みであることを確認した後、`supabase/migrations/20261014_optional_post_topic.sql`をSQL Editorで実行し、Topicなしでの投稿、admin分類変更、権限別操作メニューを確認する。
 
