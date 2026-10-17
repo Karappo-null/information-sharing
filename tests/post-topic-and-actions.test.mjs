@@ -71,6 +71,33 @@ test("Member moderation failures surface RPC errors and always release busy stat
   assert.deepEqual(busyStates, [true, false]);
 });
 
+test("Moderation uses the same RPC payload for member/admin, user cannot execute", async () => {
+  for (const role of ["user", "member", "admin"]) {
+    for (const target of ["post", "comment"]) {
+      for (const hidden of [false, true]) {
+        const calls = [], busyStates = [];
+        let refreshed = 0;
+        const canModerate = role === "member" || role === "admin";
+        await getFunction("moderateContent", {
+          canModerate, busy: false, window: { prompt: () => "理由" },
+          supabase: { rpc: async (name, args) => { calls.push([name, args]); return { error: null }; } },
+          setBusy: (value) => busyStates.push(value), setNotice: () => assert.fail("Successful RPC must not show errors"),
+          refreshCurrentPage: async () => { refreshed++; },
+          operationErrorMessage: getFunction("operationErrorMessage", {}),
+        })(target, "target-id", hidden);
+        assert.equal(calls.length, canModerate ? 1 : 0);
+        assert.equal(refreshed, canModerate ? 1 : 0);
+        if (canModerate) {
+          assert.equal(calls[0][0], `${hidden ? "clear" : "set"}_${target}_hidden`);
+          const expected = { [`p_${target}_id`]: "target-id", ...(!hidden ? { p_reason: "理由" } : {}) };
+          assert.deepEqual(JSON.parse(JSON.stringify(calls[0][1])), expected);
+          assert.deepEqual(busyStates, [true, false]);
+        }
+      }
+    }
+  }
+});
+
 test("Post menus distinguish other users, owners and admins", () => {
   assert.deepEqual(actions("PostMenu", content).map((x) => x.label), ["リンクをコピー"]);
   assert.deepEqual(actions("PostMenu", content, "user", true).map((x) => x.label), ["編集", "リンクをコピー", "削除"]);

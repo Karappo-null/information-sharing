@@ -29,7 +29,7 @@ export default function ContentActionsMenu({ label, items, busy }: { label: stri
   }, [open]);
 
   if (!items.length) return null;
-  return <div ref={rootRef} className="relative shrink-0" onKeyDown={(event) => {
+  return <div ref={rootRef} data-no-post-navigation className="relative shrink-0" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => {
     if (event.key === "Escape") { event.stopPropagation(); setOpen(false); triggerRef.current?.focus(); }
     if (event.key === "Tab") setOpen(false);
     if (!open || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -39,7 +39,12 @@ export default function ContentActionsMenu({ label, items, busy }: { label: stri
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
     const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
     buttons[next]?.focus();
-  }} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
+  }} onBlur={(event) => {
+    // Touch browsers can report a null next focus target before a menu item's
+    // click. Do not unmount that item before activation; outside pointerdown,
+    // Tab and Escape still close the menu without relying on this blur.
+    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }}>
     <button ref={triggerRef} type="button" aria-label={label} aria-haspopup="menu" aria-expanded={open} disabled={busy} className="grid h-11 w-11 place-items-center rounded-full text-[#537064] hover:bg-[#eef3f0] disabled:opacity-50" onClick={() => setOpen((value) => !value)}>
       <MoreHorizontal aria-hidden="true" size={20} />
     </button>
