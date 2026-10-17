@@ -1,6 +1,6 @@
 # 現在の詳細設計
 
-最終更新: 2026-10-14
+最終更新: 2026-10-18
 
 ## 情報の扱い
 
@@ -25,14 +25,36 @@
 ```
 
 - 画面とSupabaseへの読み書きは、現在はブラウザから直接行う。
-- 独自のAPI Route、Server Action、バックエンドサーバーは確認できない。
+- EEW取り込み専用の`POST /api/ingest/eew`がある。取り込みトークンを検証し、サーバー専用のSupabase Secret keyで`eew_messages`へ保存する。通常のPostとは別の経路である。
 - `NEXT_PUBLIC_SUPABASE_URL` と `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` が設定されていない場合、接続設定を促す画面を表示する。
 
 ### 要確認
 
 - Vercelへの本番デプロイ状況
 - 開発環境・本番環境を分ける方針
-- バックエンド処理を将来追加するか
+- EEW以外のバックエンド処理を追加するか
+
+## EEW保存と表示
+
+### EEW（別系統の保存済み電文）
+
+- `eew_messages`はユーザーがSupabase側で作成済みと報告した専用テーブル。現在の`supabase/schema.sql`には未収録であり、今回DB定義・RLS・取り込みAPIは変更していない。
+- ユーザー提示の列は`id`, `ingest_id`, `source`, `event_id`, `serial`, `body`, `origin_at`, `announced_at`, `hypocenter`, `latitude`, `longitude`, `magnitude`, `depth_km`, `max_intensity`, `is_warning`, `is_final`, `is_cancelled`, `is_training`, `is_assumption`, `created_at`。`ingest_id`で同一電文の再送を重複防止し、`event_id`と`serial`の組には一意制約を設けない方針。
+- ユーザー提示のRLSはauthenticatedのSELECTのみ許可する構成。実DBの権限はこの作業では直接取得していない。画面では既存の認証済みブラウザクライアントでSELECTし、Secret keyを使わない。
+- 通常のPost・Comment・Helpful・閲覧履歴・検索・統計とは結合せず、電文を独立した情報として表示する。
+
+### 地震情報画面（EEW）
+
+- `/eew`は保存済みEEWの一覧。PC SidebarとスマホDrawerに「地震情報」を追加し、一覧・詳細で選択状態を表示する。上部の既存タブは変更しない。
+- `/eew/[id]`は電文1件の詳細。カード全体のリンクから移動し、一覧に戻るリンクを設ける。両ルートとも既存のログイン画面・認証ガードを使う。
+- 一覧は1電文1カード。`announced_at DESC`、`created_at DESC`で取得する。EventID単位にまとめない。一覧取得はSupabaseのAPI返却上限に従い、今回ページ分割・追加読み込みは実装していない。
+- カードは予報/警報、NULLでない場合の報数、最終報・キャンセル・訓練・想定の各ラベル、発表日時と本文冒頭（最大4行）を表示する。
+- カードの配色は予報が黄色系、警報または最終報が赤系、キャンセルが灰色系。複数状態では訓練/想定を最優先で無彩色にし、その次にキャンセルの灰色を優先する。色だけでなく状態名を表示する。
+- 訓練/想定は一覧から除外しない。無彩色のカードと「訓練」「想定」のラベル・注意文で区別する。本文は元のテキストを安全に描画し、画面側で再生成しない。
+- 発表日時は常に年・秒を含む日本時間（Asia/Tokyo）で表示し、保存済み電文であり自動更新しないことを画面に記載する。
+- 詳細にはbody全文、announced_at、origin_at、event_id、serial、hypocenter、latitude、longitude、magnitude、depth_km、max_intensity、source、5つの状態フラグを表示する。NULL/空値は「不明」、数値0は0として扱う。
+- 初回表示と「手動更新」で取得する。通信中は更新ボタンを無効化し、読み込み中・通信失敗・一覧0件・詳細対象なしを区別する。離脱時は取得を中止し、旧リクエストが別ページの状態を上書きしないようにする。
+- Realtime・自動更新・最新報への集約・地域向け警報・強い揺れの予想地域の表示は今回実装しない。
 
 ## DBテーブルと関係
 

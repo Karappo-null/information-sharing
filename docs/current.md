@@ -1,6 +1,6 @@
 # 現在の開発状態
 
-最終更新: 2026-10-17
+最終更新: 2026-10-18
 
 ## 現在実装済みの機能
 
@@ -25,9 +25,11 @@
 - Post / Comment本文の長い英数字・URLの折り返しと、HTTP(S) URLの安全な自動リンク化（新しいタブ）。共通表示で一覧の行数制限とカード遷移を維持。
 - `user`（一般ユーザー）／`member`（研究メンバー・限定運営）／`admin`（管理者）。memberの追加権限はPost分類とPost／Comment非表示・解除で、他人の本文編集・削除は許可しない
 - SupabaseのDB、Storage、RLSを作成するSQL
+- EEW取り込みAPI（`POST /api/ingest/eew`）と、ログイン後の地震情報一覧`/eew`・詳細`/eew/[id]`。1電文1カード、状態別の配色とラベル、日本時間の発表日時、手動更新。
 
 ## 現在作業中の内容
 
+- 2026-10-18にEEW表示を実装。ユーザーからUbuntu→parser→取り込みAPI→Supabaseの稼働報告を受領。表示側は実DBへの接続・PC/スマホ実機確認待ち。DB/RLS・取り込みAPIは今回変更していない。
 - Post詳細とmemberの限定運営を実装。2026-10-16にユーザーから`supabase/migrations/20261014_member_moderation_and_post_detail.sql`適用後の関数定義と、memberの操作不具合が解消したとの報告を受けた。3roleの権限拒否を含む網羅的な実DB確認は別途必要。
 
 - Topic任意化と操作メニュー共通化を実装。`supabase/migrations/20261014_optional_post_topic.sql`は実Supabaseへ未適用。SQL適用後、未分類投稿・分類変更・権限・画像・コメントを実環境で確認する。
