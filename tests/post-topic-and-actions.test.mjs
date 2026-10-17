@@ -237,7 +237,7 @@ test("Topic Post cards navigate without intercepting controls, detail cards stay
     shouldNavigatePostCard: getFunction("shouldNavigatePostCard", { Element: FakeElement }),
     postLink: getFunction("postLink", {}), window: { getSelection: () => ({ toString: () => "" }) },
     ContentStatusBadge: () => null, PostMenu: () => null, CommentMenu: () => null,
-    Link: () => null, HelpfulButton: () => null, ViewCount: () => null, formatContentDate: () => "",
+    Link: () => null, LinkedText: ({ text }) => text, HelpfulButton: () => null, ViewCount: () => null, formatContentDate: () => "",
   };
   const Card = getFunction("PostCard", context);
   const props = { post: { ...content, comments: [], post_images: [], body: "本文" }, user: { id: "other", role: "user" }, controls: {}, isAdmin: false };
@@ -250,8 +250,9 @@ test("Topic Post cards navigate without intercepting controls, detail cards stay
 test("Hidden content renders a placeholder for user, original content for member", () => {
   const context = {
     React, useRouter: () => ({}), usePostViewObserver: () => null,
+    postLink: getFunction("postLink", {}),
     EyeOff: () => null, ContentStatusBadge: () => null, PostMenu: () => null, CommentMenu: () => null,
-    HelpfulButton: () => null, ViewCount: () => null, formatContentDate: () => "",
+    Link: () => null, LinkedText: ({ text }) => text, HelpfulButton: () => null, ViewCount: () => null, formatContentDate: () => "",
   };
   const Card = getFunction("PostCard", context);
   const post = { ...content, body: "運営確認用の本文", is_hidden: true, comments: [], post_images: [] };
