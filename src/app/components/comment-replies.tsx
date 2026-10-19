@@ -1,10 +1,11 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { EyeOff } from "lucide-react";
 import ContentActionsMenu, { type ContentAction } from "./content-actions-menu";
 import LinkedText from "./linked-text";
+import ConversationForm from "./conversation-form";
 
 type ReplyUser = { id: string; role: "user" | "member" | "admin" };
 export type Reply = {
@@ -107,16 +108,8 @@ export function ReplyProvider({ client, user, postId, parentInactive, ready, onC
 }
 
 function ReplyForm({ initial = "", submit, cancel, busy, label }: { initial?: string; submit: (body: string) => Promise<boolean>; cancel: () => void; busy: boolean; label: string }) {
-  const [body, setBody] = useState(initial);
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!body.trim() || busy) return;
-    if (await submit(body.trim())) { setBody(""); cancel(); }
-  }
-  return <form data-no-post-navigation className="mt-3 min-w-0 space-y-2" onSubmit={save}>
-    <label className="block text-xs font-semibold">{label}<textarea value={body} onChange={(event) => setBody(event.target.value)} required maxLength={2000} rows={3} disabled={busy} className="mt-1 block w-full min-w-0 max-w-full rounded-xl border border-[#cbd9d0] bg-white p-3 text-sm" /></label>
-    <div className="flex flex-wrap gap-2"><button type="submit" disabled={busy || !body.trim()} className="rounded-full bg-[#3460fb] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{initial ? "保存" : "投稿"}</button><button type="button" disabled={busy} onClick={cancel} className="rounded-full border border-[#cbd9d0] px-4 py-2 text-sm">キャンセル</button></div>
-  </form>;
+  return <ConversationForm initial={initial} label={label} busy={busy} editing={Boolean(initial)} cancel={cancel}
+    submit={(event) => submit(String(new FormData(event.currentTarget).get("body")).trim())} />;
 }
 
 export function ReplyCard({ reply, context, parentInactive, parentHidden }: { reply: Reply; context: ReplyContextValue; parentInactive: boolean; parentHidden: boolean }) {

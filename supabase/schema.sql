@@ -342,7 +342,12 @@ $$;
 create or replace function public.get_topic_view_counts(p_topic_ids uuid[])
 returns table(topic_id uuid, view_count bigint) language sql security definer set search_path = public as $$ select topic_id, count(*) from public.topic_views where topic_id = any(p_topic_ids) group by topic_id; $$;
 create or replace function public.get_post_view_counts(p_post_ids uuid[])
-returns table(post_id uuid, view_count bigint) language sql security definer set search_path = public as $$ select post_id, count(*) from public.post_views where post_id = any(p_post_ids) group by post_id; $$;
+returns table(post_id uuid, view_count bigint)
+language plpgsql security definer set search_path = public as $$
+begin
+  return query select v.post_id, v.impression_count from public.get_post_internal_view_counts(p_post_ids) v;
+end;
+$$;
 create or replace function public.get_public_stats()
 returns table(user_count bigint, topic_count bigint, post_count bigint, comment_count bigint, helpful_count bigint, topic_view_count bigint, post_view_count bigint, search_count bigint)
 language plpgsql security definer set search_path = public as $$
@@ -638,8 +643,8 @@ begin
 end;
 $$;
 
--- Publicly visible conversation count, identical for every role. Hidden Comment
--- bodies do not count, but their active visible Replies do. Deleted parents do not count at all.
+-- Public-facing conversation count, identical for every role.
+-- Inactive Comments and their Replies do not count, even if the Replies remain displayed.
 create or replace function public.get_conversation_counts(p_post_ids uuid[])
 returns table(post_id uuid, conversation_count bigint)
 language plpgsql security definer set search_path = public as $$
@@ -656,7 +661,7 @@ begin
     union all
     select c.post_id from public.replies r join public.comments c on c.id = r.comment_id
       join available_posts p on p.id = c.post_id
-    where c.deleted_at is null and r.deleted_at is null and r.hidden_at is null
+    where c.deleted_at is null and c.hidden_at is null and r.deleted_at is null and r.hidden_at is null
   ) select p.id, count(c.post_id) from available_posts p left join conversations c on c.post_id = p.id group by p.id;
 end;
 $$;
@@ -665,3 +670,85 @@ revoke all on function public.reply_parent_available(uuid, boolean), public.crea
 grant execute on function public.reply_parent_available(uuid, boolean), public.create_reply(uuid, text), public.update_reply_with_revision(uuid, text), public.soft_delete_reply(uuid), public.set_reply_hidden(uuid, text), public.clear_reply_hidden(uuid), public.get_post_replies_for_display(uuid), public.get_conversation_counts(uuid[]) to authenticated;
 revoke all on function public.prevent_reply_relationship_change(), public.touch_topic_activity_from_reply() from public, anon, authenticated;
 revoke all on function public.reply_parent_mutable(uuid) from public, anon, authenticated;
+
+-- Independent Post detail view events (not impressions).
+-- Apply to the existing ShareBoard database with member moderation helpers.
+-- Run the complete transaction in SQL Editor. Does not alter post_views or existing logs.
+
+create table public.post_detail_views (
+  id uuid primary key default gen_random_uuid(),
+  post_id uuid not null references public.posts(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  viewed_at timestamptz not null default now()
+);
+create index post_detail_views_post_user_viewed_idx
+  on public.post_detail_views (post_id, user_id, viewed_at desc);
+create index post_detail_views_post_id_idx on public.post_detail_views (post_id);
+
+alter table public.post_detail_views enable row level security;
+-- No browser role can read raw events or write them directly, including app admins.
+-- Trusted DB administration can analyze/aggregate the retained records separately.
+revoke all on public.post_detail_views from public, anon, authenticated;
+
+create or replace function public.record_post_detail_view(p_post_id uuid)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare
+  viewer uuid := auth.uid();
+  recorded_at timestamptz;
+  dedup_window constant interval := interval '1 minute';
+begin
+  -- Same visibility scope as the existing record_post_view function.
+  if viewer is null or not exists (
+    select 1 from public.posts p where p.id = p_post_id and (
+      public.is_admin() or (
+        p.deleted_at is null and (p.hidden_at is null or public.can_moderate())
+        and (p.topic_id is null or exists (
+          select 1 from public.topics t where t.id = p.topic_id and t.deleted_at is null and t.hidden_at is null
+        ))
+      )
+    )
+  ) then raise exception 'not authorized'; end if;
+
+  -- Serialize concurrent visits for the same viewer/Post. Separate namespace
+  -- from impression locks; hash collisions only cause extra serialization.
+  perform pg_advisory_xact_lock(hashtext('post-detail:' || p_post_id::text || viewer::text));
+  recorded_at := clock_timestamp();
+  if exists (
+    select 1 from public.post_detail_views v
+    where v.post_id = p_post_id and v.user_id = viewer
+      and v.viewed_at >= recorded_at - dedup_window
+  ) then return false; end if;
+
+  insert into public.post_detail_views (post_id, user_id, viewed_at)
+    values (p_post_id, viewer, recorded_at);
+  -- Do not return user IDs, timestamps or other raw log records.
+  return true;
+end;
+$$;
+revoke all on function public.record_post_detail_view(uuid) from public, anon, authenticated;
+grant execute on function public.record_post_detail_view(uuid) to authenticated;
+
+create or replace function public.get_post_internal_view_counts(p_post_ids uuid[])
+returns table(post_id uuid, impression_count bigint, detail_view_count bigint)
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or not public.can_moderate() then raise exception 'not authorized'; end if;
+  return query
+  with available_posts as (
+    select p.id from public.posts p left join public.topics t on t.id = p.topic_id
+    where p.id = any(p_post_ids) and (
+      public.is_admin() or (p.deleted_at is null and (p.topic_id is null or (t.deleted_at is null and t.hidden_at is null)))
+    )
+  ), impressions as (
+    select v.post_id, count(*) as total from public.post_views v
+      join available_posts p on p.id = v.post_id group by v.post_id
+  ), details as (
+    select v.post_id, count(*) as total from public.post_detail_views v
+      join available_posts p on p.id = v.post_id group by v.post_id
+  )
+  select p.id, coalesce(i.total, 0::bigint), coalesce(d.total, 0::bigint)
+    from available_posts p left join impressions i on i.post_id = p.id left join details d on d.post_id = p.id;
+end;
+$$;
+revoke all on function public.get_post_internal_view_counts(uuid[]) from public, anon, authenticated;
+grant execute on function public.get_post_internal_view_counts(uuid[]) to authenticated;

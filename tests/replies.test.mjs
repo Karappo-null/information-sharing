@@ -15,7 +15,7 @@ function load(react = React) {
   vm.runInNewContext(compiled, {
     exports,
     require: (name) => name === "react" ? react : name === "./linked-text" ? ({ text }) => React.createElement("span", null, text)
-      : name === "./content-actions-menu" ? ({ items }) => React.createElement("nav", null, items.map((item) => React.createElement("button", { key: item.label }, item.label))) : require(name),
+      : name === "./conversation-form" ? () => null : name === "./content-actions-menu" ? ({ items }) => React.createElement("nav", null, items.map((item) => React.createElement("button", { key: item.label }, item.label))) : require(name),
   });
   return exports;
 }
@@ -141,7 +141,7 @@ test("SQL/schema agree: fixed Comment FK, no recursive parent, RLS and RPC-only 
   assert(migration.includes("revoke all on public.replies, public.reply_revisions from public, anon, authenticated"));
   assert(!/create policy[^;]*?for (insert|update|delete)/.test(migration));
   assert(migration.includes("grant select on public.replies, public.reply_revisions to authenticated"));
-  for (const name of ["reply_parent_available", "reply_parent_mutable", "create_reply", "update_reply_with_revision", "soft_delete_reply", "change_reply_hidden", "set_reply_hidden", "clear_reply_hidden", "get_post_replies_for_display", "get_conversation_counts", "touch_topic_activity_from_reply", "prevent_reply_relationship_change"]) assert.equal(definition(schema, name), definition(migration, name));
+  for (const name of ["reply_parent_available", "reply_parent_mutable", "create_reply", "update_reply_with_revision", "soft_delete_reply", "change_reply_hidden", "set_reply_hidden", "clear_reply_hidden", "get_post_replies_for_display", "get_conversation_counts", "touch_topic_activity_from_reply", "prevent_reply_relationship_change"]) assert.equal(definition(schema, name), definition(name === "get_conversation_counts" ? fs.readFileSync(new URL("../supabase/migrations/20261020_post_metrics_and_conversation_ui.sql", import.meta.url), "utf8") : migration, name));
 });
 
 test("SQL separates body/delete ownership from moderation; edits preserve OLD body atomically", () => {
@@ -196,7 +196,7 @@ test("Topic Post cards omit conversations; Post detail keeps hidden Comment's Re
     postLink: (post) => `/posts/${post.id}`, formatContentDate: () => "日時",
     Link: ({ children }) => children, LinkedText: ({ text }) => text,
     EyeOff: () => null, ContentStatusBadge: () => null, PostMenu: () => null, CommentMenu: () => null,
-    HelpfulButton: () => null, ViewCount: () => null, ConversationCount: () => "会話数8",
+    HelpfulButton: () => null, ViewCount: () => null, PostEngagement: () => "会話数8", ConversationForm: () => null, ConversationCount: () => "会話数8",
     ReplyThread: ({ comment }) => `返信領域-${comment.id}`,
   };
   const Card = getFunction("PostCard", ctx);
@@ -226,7 +226,7 @@ test("Conversation counts are fetched once for all Post IDs, not per card", asyn
       assert.equal(name, "get_conversation_counts");
       assert.equal(JSON.stringify(args.p_post_ids), '["one","two"]');
       return { data: [{ post_id: "one", conversation_count: "8" }], error: null };
-    } }, setNotice: () => assert.fail("no error expected"),
+    } }, canModerate: false, setNotice: () => assert.fail("no error expected"),
   });
   const result = await attach([{ id: "one" }, { id: "two" }]);
   assert.equal(called, 1);

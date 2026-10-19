@@ -1,6 +1,6 @@
 # 現在の開発状態
 
-最終更新: 2026-10-19
+最終更新: 2026-10-20
 
 ## 現在実装済みの機能
 
@@ -17,6 +17,8 @@
 - PostとCommentの編集日時表示、編集前本文の履歴保存
 - 検索イベントと検索結果クリックの記録
 - Topic詳細の閲覧履歴と、Postカードが50%以上画面内に入った時の表示履歴の記録・総回数表示
+- Post詳細を開いた履歴を独立したpost_detail_viewsへ記録。既存impression（詳細画面での50%表示も含む）を維持し、詳細閲覧も同一ユーザー・同一Postの直近1分はDBで重複抑止する。生ログの一般向け閲覧・直接更新は許可しない。
+- PostのHelpful右隣に会話数を共通表示。Post単位の表示/詳細閲覧数はmember/adminだけに補助表示し、内部集計RPCも同roleに制限。Comment/Replyは共通textareaでEnter改行・ボタン送信・IME誤送信防止・キャンセル・送信中ロックを統一し、通常カードを白背景と薄いborderへ整理。
 - Topic / Post / Commentの論理削除と、adminによる運営非表示・解除用のDB状態・RLS・RPC
 - Topic詳細のadmin専用「運営管理」欄と、Post / Commentの「…」メニューからの非表示・解除操作
 - admin向けの削除済み・非表示状態バッジと、一般ユーザー向けの運営非表示プレースホルダー表示
@@ -30,7 +32,9 @@
 
 ## 現在作業中の内容
 
-- 2026-10-19にReply実装と移行SQLを作成。実Supabaseには未適用。`supabase/migrations/20261019_add_comment_replies.sql`を全文適用した後、user/member/adminで作成・編集履歴・削除ツリー・非表示・会話数・スマホ表示を確認する必要がある。Post詳細閲覧計測は次タスクで、今回は追加していない。
+- 2026-10-20にPost詳細閲覧の独立計測を追加。`supabase/migrations/20261020_add_post_detail_views.sql`は実DB未適用。SQL適用後、user/member/adminで記録・1分重複抑止・生ログの権限拒否を確認する。Home・Post一覧・Topic内Post一覧・検索Post結果には既に会話本文が出ないことをテストで確認し、専用Comment検索結果は維持した。実ブラウザのPC/スマホ・戻る時のスクロール位置は別途確認が必要。
+- 続いて表示/入力を整理。会話数から非表示Comment配下のReplyも除外する新仕様に変更した（本文の既存表示は維持）。`supabase/migrations/20261020_post_metrics_and_conversation_ui.sql`も未適用。先の詳細閲覧テーブル移行の後に実行し、3roleの指標表示と集計RPCの拒否・実機での改行/IME入力を確認する必要がある。commit/pushは行わない。
+- 2026-10-19にReply実装と移行SQLを作成。実Supabaseには未適用。`supabase/migrations/20261019_add_comment_replies.sql`を全文適用した後、user/member/adminで作成・編集履歴・削除ツリー・非表示・会話数・スマホ表示を確認する必要がある。
 - 2026-10-18にEEW表示を実装。ユーザーからUbuntu→parser→取り込みAPI→Supabaseの稼働報告を受領。表示側は実DBへの接続・PC/スマホ実機確認待ち。DB/RLS・取り込みAPIは今回変更していない。
 - Post詳細とmemberの限定運営を実装。2026-10-16にユーザーから`supabase/migrations/20261014_member_moderation_and_post_detail.sql`適用後の関数定義と、memberの操作不具合が解消したとの報告を受けた。3roleの権限拒否を含む網羅的な実DB確認は別途必要。
 

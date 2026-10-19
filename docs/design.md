@@ -1,6 +1,6 @@
 # 現在の詳細設計
 
-最終更新: 2026-10-19
+最終更新: 2026-10-20
 
 ## 情報の扱い
 
@@ -77,6 +77,7 @@
 | `search_result_clicks` | `id`, `search_event_id`, `user_id`, `target_type`, `target_id`, `clicked_at` | 検索結果からのクリック |
 | `topic_views` | `id`, `topic_id`, `user_id`, `viewed_at` | Topic詳細の閲覧履歴 |
 | `post_views` | `id`, `post_id`, `user_id`, `viewed_at` | Postカードの表示履歴 |
+| `post_detail_views` | `id`, `post_id`, `user_id`, `viewed_at` | Post詳細を開いた履歴。impressionとは別に保存 |
 
 `get_public_stats()`は、ログイン済みユーザーに8種類の集計値だけを返す`SECURITY DEFINER`関数である。個別のユーザーID、検索語、閲覧対象、日時は返さない。関数名に`public`を含むが、`authenticated`だけに実行権限を与え、未ログイン利用者は実行できない。
 
@@ -94,6 +95,7 @@ posts      1 ─ * comments
 posts      1 ─ * post_images
 topics     1 ─ * topic_views
 posts      1 ─ * post_views
+posts      1 ─ * post_detail_views
 ```
 
 - TopicとPostの関連は任意。未分類Postは`posts.topic_id IS NULL`で保持し、既存Postの分類は移行時に変更しない。
@@ -267,9 +269,17 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 
 - Topicは、詳細ページ`/topics/[id]`を開いた時点で閲覧として`topic_views`へ記録する。
 - Postは、Postカードの50%以上が画面内に入った時点で表示として`post_views`へ記録する。Topicを開いた時点で、そのTopic内の全Postを一括記録しない。
+- この既存impressionは一覧とPost詳細の両方で記録される。既存計測を維持するという確認に従い、詳細側の計測も削除しない。
+- Post詳細`/posts/[id]`を開き、閲覧可能なPostの取得が完了した時点で、独立した`post_detail_views`へ記録する。自分のPostも対象。通常userに返す非表示プレースホルダーや、取得失敗・対象なしでは記録しない。memberの非表示内容確認・adminの確認は既存impressionと同じ閲覧範囲で対象とする。
+- 詳細閲覧は専用の描画なしコンポーネントから記録し、通常の再レンダリングや編集・Comment投稿後の再取得だけでは新たに呼び出さない。再訪・リロード・StrictMode等の重複はDB側でも抑止する。
+- `record_post_detail_view(uuid)`は認証済みだけが実行できる読み取り対象検証付きのSECURITY DEFINER関数（search_path明示）。user_idはauth.uid()、時刻はDBで設定し、同一user/Postのトランザクションadvisory lock取得後、直近1分以内の行があれば追加しない。返すのは記録有無のbooleanだけ。
+- 詳細閲覧テーブルはRLSを有効化し、PUBLIC/anon/authenticatedの直接SELECT・INSERT・UPDATE・DELETE権限を与えない。生ログは通常UIへ返さない。post/user/時刻の複合インデックスとpost単位のインデックスを設ける。
+- PostのHelpfulと会話数は共通の反応行に並べる。Helpfulの右にリンクではない会話アイコン＋件数を表示し、userにはこの2項目だけを表示する。member/adminにだけ、弱い文字色で棒グラフアイコン＋表示回数（impression）、目のアイコン＋詳細閲覧数（detail view）を追加する。「表示」「詳細」の可視テキストは付けず、aria-labelとtitleで意味を補足する。Home・Post一覧・Topic内Post・検索Post結果・Post詳細で同じ反応行を使う。
+- 閲覧指標はmember/admin限定の`get_post_internal_view_counts(uuid[])`でID一覧を一括集計する。旧`get_post_view_counts`もこの関数を通すためuserからの直接呼び出しは拒否される。userは内部集計RPCを呼ばない。ログ保存RPCの既存動作と、アプリ全体の統計ページは変更しない。
+- 既存のimpressionデータをdetail viewへコピー・再解釈しない。Helpful・統計・ランキング・last_activity_atの処理は変更しない。既存環境には`supabase/migrations/20261020_add_post_detail_views.sql`を手動適用する。
 - Topic・Postとも、同一ユーザーが同一対象を1分以内に再閲覧・再表示した場合は、新しい履歴を追加しない。判定と記録はDB関数で行う。
 - 自分が作成したTopic・Postの閲覧・表示も記録する。
-- TopicカードとPostカードには、総回数を棒グラフアイコンと数値で表示する。個別の閲覧者や日時は通常UIには表示しない。
+- Topicカードには従来どおり総回数を表示する。Postの表示・詳細閲覧数はmember/adminの補助情報に限定する。個別の閲覧者や日時は通常UIには表示しない。
 - 閲覧履歴は直接読み書きできず、記録・集計用のDB関数を通じて扱う。Post・Topic一覧の集計値はID一覧を渡す関数でまとめて取得し、Postごとの追加問い合わせを避ける。
 
 ### 制約
@@ -291,6 +301,8 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 作成者本人または管理者が編集・削除できる。
 - Comment本文を編集すると、編集前の本文と編集者を`comment_revisions`に追加し、`updated_at`を更新する。本文が変わらない保存では履歴と`updated_at`を更新しない。
 - 未編集のCommentは`updated_at`が`null`である。
+- Commentの新規入力・編集とReplyの入力・編集は共通ConversationFormを使う。3行のtextareaでEnterは改行、送信/保存ボタンで確定し、Enterショートカットは設けない。composition中のsubmitも抑止する。空欄・送信中の送信を無効化し、連続送信をロックする。失敗時は入力を保持し、キャンセルで入力を破棄する。
+- 通常Comment/Replyは白背景・薄いborder・角丸・paddingで統一する。Replyのインデントは固定1段で小さく保つ。削除/運営非表示の既存グレー表示・状態バッジ・プレースホルダーは維持する。
 - 削除済みCommentは通常画面と検索から除外し、配下Replyも一般user/memberには表示しない。運営非表示Commentは通常userには本文・投稿者を返さず、Post詳細でプレースホルダーを表示する。その配下の通常Replyは表示する。検索結果のComment抜粋は既存仕様を維持し、Reply検索は追加しない。
 
 ## Replyと会話数
@@ -322,13 +334,14 @@ Post（会話の起点）
 
 ### 会話数・取得・activity
 
-- 一般向け会話数は通常表示可能なComment数＋Reply数。削除/非表示の本文は数えない。非表示Comment自身は0件だが、その下の有効なReplyは数える。削除Comment配下はすべて0件。削除/非表示のPost/Topic配下も数えない。adminにもこの通常表示基準の数値を表示する。
+- 会話数は削除/非表示でないComment数＋Reply数。ただし削除/非表示Commentの配下Replyはすべて0件とする。削除/非表示のPost/Topic配下も数えない。表示自体はhidden Comment配下の通常Replyを維持するが、今回の件数仕様では集計から除く。member/adminにも同じ一般向け基準の会話数を表示する。
 - `get_conversation_counts(uuid[])`でPost ID一覧に対してまとめて集計し、Home・Post一覧・Topic詳細・検索のPostカードとPost詳細へ表示する。
 - `get_post_replies_for_display(uuid)`で1Post分を一括取得する。RLSでは非表示元本文を一般userへ公開せず、専用RPCがhidden Replyを安全なプレースホルダー用データに変換する。親CommentがhiddenでもReplyを返せるよう、親の閲覧可否判定は本文を返さないDB helperで行う。
 - Reply追加後はReply一覧と現在のPost詳細・会話数を再取得し、ページ全体の再読み込みはしない。
 - Topic付きPostへのReply INSERTだけTopicのlast_activity_atを更新する。Reply編集・論理削除・hide/unhideは更新しない。
-- Post詳細openの独立計測は未実装のまま維持し、今回の対象外とする。既存のPost表示計測とTopic閲覧計測は変更しない。
+- Post詳細openの独立計測は2026-10-20に別途追加した（閲覧・表示回数の節を参照）。一覧のPostカードは会話本文なし、Post詳細はComment/Replyの閲覧・投稿を担う。Searchの独立したComment結果の本文抜粋は維持する。
 - 既存環境には`supabase/migrations/20261019_add_comment_replies.sql`を手動適用する。リポジトリのschema/SQL作成を実DB適用済みとは扱わない。
+- 閲覧指標表示・会話数の新仕様には、Replyと詳細閲覧テーブルの移行後、`supabase/migrations/20261020_post_metrics_and_conversation_ui.sql`を手動適用する。追加するのは集計関数とその権限制御で、生ログのRLSを緩和しない。
 
 ## 論理削除と運営非表示
 
