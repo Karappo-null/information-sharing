@@ -1,6 +1,6 @@
 # 現在の詳細設計
 
-最終更新: 2026-10-18
+最終更新: 2026-10-19
 
 ## 情報の扱い
 
@@ -71,6 +71,8 @@
 | `comment_helpful` | `id`, `comment_id`, `user_id`, `created_at` | Commentへの「役に立った」 |
 | `post_revisions` | `id`, `post_id`, `editor_id`, `body`, `created_at` | Post編集前本文の履歴 |
 | `comment_revisions` | `id`, `comment_id`, `editor_id`, `body`, `created_at` | Comment編集前本文の履歴 |
+| `replies` | `id`, `comment_id`, `author_id`, `body`, `created_at`, `updated_at`, `deleted_at`, `deleted_by`, `hidden_at`, `hidden_by`, `hidden_reason` | Commentへの返信。再帰的な親Reply列は持たない |
+| `reply_revisions` | `id`, `reply_id`, `editor_id`, `body`, `created_at` | Reply編集前本文の履歴 |
 | `search_events` | `id`, `user_id`, `query`, `result_count`, `searched_at` | 検索イベント |
 | `search_result_clicks` | `id`, `search_event_id`, `user_id`, `target_type`, `target_id`, `clicked_at` | 検索結果からのクリック |
 | `topic_views` | `id`, `topic_id`, `user_id`, `viewed_at` | Topic詳細の閲覧履歴 |
@@ -97,7 +99,7 @@ posts      1 ─ * post_views
 - TopicとPostの関連は任意。未分類Postは`posts.topic_id IS NULL`で保持し、既存Postの分類は移行時に変更しない。
 - 通常のTopic・Post削除は論理削除であり、配下データや画像は保持する。DB管理上で物理DELETEを実行した場合には、既存の外部キーの`ON DELETE CASCADE`が働く。
 - Post編集中に画像だけを削除する場合は、Storageファイルを削除してから画像レコードを削除する。
-- `topics.last_activity_at` はTopic作成時、Topic付きPost新規作成時、Topic内PostへのComment新規作成時に更新される。未分類Postの作成・Comment追加ではTopicを更新しない。
+- `topics.last_activity_at` はTopic作成時、Topic付きPost新規作成時、Topic内PostへのComment/Reply新規作成時に更新される。未分類Postの作成・Comment/Reply追加ではTopicを更新しない。
 - memberまたはadminがPostの分類を変更した場合、変更先Topicがあれば現在日時で活動更新する。同じ分類への保存、Topic指定の解除、本文編集・削除・非表示では更新しない。変更元Topicの日時は巻き戻さない。
 
 ## 認証
@@ -129,12 +131,12 @@ posts      1 ─ * post_views
 - `profiles.role` は `user`、`member`、または`admin`。
 - 新規登録者の既定値は `user`。
 - `user`は一般ユーザー、`member`は研究メンバー／限定運営、`admin`は管理者。`moderator`などの新しいroleは追加しない。
-- `public.can_moderate()`はmemberまたはadminを判定する。PostのTopic分類変更とPost / Commentの運営非表示・解除だけに使い、他人の本文編集・削除、Topicの削除・非表示、role変更に流用しない。
+- `public.can_moderate()`はmemberまたはadminを判定する。PostのTopic分類変更とPost / Comment / Replyの運営非表示・解除だけに使い、他人の本文編集・削除、Topicの削除・非表示、role変更に流用しない。
 - memberは本人の本文編集・削除権限を通常userと同様に持つ。他人の本文編集・削除やユーザー管理はできない。Topic作成は従来どおりログイン済み全員が可能。
-- memberは運営非表示のPost・Commentと画像を確認して解除できる。論理削除済みの確認やrevision閲覧はadminだけに維持する。Topic自体が削除・非表示の場合はmemberから配下データへ到達できない。
+- memberは運営非表示のPost・Comment・Replyと画像を確認して解除できる。論理削除済みの確認やrevision閲覧はadminだけに維持する。Topic自体が削除・非表示の場合はmemberから配下データへ到達できない。
 - `public.is_admin()` が、ログイン中のユーザーが管理者かをDB側で判定する。
 - 画面は管理者にのみTopic削除ボタンを表示する。
-- PostとCommentでは、本人または管理者に編集・削除操作を表示する。
+- Post・Comment・Replyでは、本人または管理者に編集・削除操作を表示する。
 
 ### RLS
 
@@ -146,6 +148,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 | Topic | ログイン済み全員 | ログイン済み全員 | 作成者本人または管理者 | 管理者 |
 | Post | ログイン済み全員 | ログイン済み全員 | 投稿者本人または管理者 | 投稿者本人または管理者 |
 | Comment | ログイン済み全員 | ログイン済み全員 | 投稿者本人または管理者 | 投稿者本人または管理者 |
+| Reply | 親の閲覧条件と削除・非表示状態に従う | ログイン済み全員・利用可能なCommentへのRPCのみ | 本人またはadmin・RPCのみ | 本人またはadminによる論理削除RPCのみ |
 | 画像レコード | ログイン済み全員 | Post投稿者または管理者 | 許可なし | Post投稿者または管理者 |
 | Storage画像 | ログイン済み全員 | 画像アップロード者 | 許可なし | 画像所有者または管理者 |
 | Post Helpful | ログイン済み全員 | 本人による1回のみ | 許可なし | 本人のみ |
@@ -183,9 +186,9 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 
 - `/` はホーム。最近更新されたTopicと最近のPostを各最大10件表示する。
 - `/topics` は全Topic一覧。Topic作成はこの画面から行う。
-- `/topics/[id]` はTopic詳細とPost一覧。Post、Comment、画像、編集・削除、投稿用ボトムシートをここで使用する。
+- `/topics/[id]` はTopic詳細とPost一覧。Post、画像、編集・削除、投稿用ボトムシートをここで使用する。Comment/Reply本文・会話入力フォームは表示せず、会話数からPost詳細へ移動する。
 - `/posts` は全Topicを横断したPost一覧。
-- `/posts/[id]` はPost詳細。分類済み・未分類のどちらも、Topic、本文、画像、投稿者、作成／編集日時、Helpful、表示回数、Comment、操作メニューを既存Postカードで表示する。Topic名からTopic詳細へ移動できる。
+- `/posts/[id]` は会話の中心となるPost詳細。分類済み・未分類のどちらも、Topic、本文、画像、投稿者、作成／編集日時、Helpful、表示回数、Commentとその下のReply、操作メニューを表示する。Topic名からTopic詳細へ移動できる。
 - `/search` はTopic、Post、Commentを横断して検索する画面。
 - `/stats` はShareBoard全体の累計統計を表示する画面。SidebarとDrawerから開ける。
 - Home・Post一覧・検索結果・Topic詳細のPostカードは`/posts/[id]`へ移動する。Helpful、メニュー、画像、Comment、入力フォーム等の操作ではカード遷移を起こさない。
@@ -232,7 +235,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 ### 実装済み
 
 - 本文は1〜5,000文字。
-- Post / Comment本文の表示には共通の`LinkedText`を使用する。長い英数字・URLは`overflow-wrap: anywhere`で必要に応じて折り返し、元の改行を維持する。
+- Post / Comment / Reply本文の表示には共通の`LinkedText`を使用する。長い英数字・URLは`overflow-wrap: anywhere`で必要に応じて折り返し、元の改行を維持する。
 - `http://` / `https://`のURL部分だけをリンク化し、`target="_blank"`・`rel="noopener noreferrer"`で開く。本文をHTMLとして解釈しない。Markdown・URLプレビュー等は追加しない。
 - ホーム・投稿一覧・検索・Topic詳細・Post詳細とCommentに同じ表示を適用する。一覧の既存の行数制限は維持する。本文中の外部リンクはカード遷移・検索結果クリック計測を発火させず、通常のカードクリックと日時リンクは既存の詳細URLへ移動する。
 - ログイン済みユーザーが作成できる。
@@ -284,20 +287,57 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 
 - Commentは1つのPostに紐づく。
 - 本文は1〜2,000文字。
-- コメントへの返信を表す親Commentの列はない。したがって、現在は一段階のみ。
+- Comment自体はPostだけを親に持つ。Commentへの返信は独立したrepliesテーブルに保存し、Post→Comment→Replyの最大3階層とする。
 - 作成者本人または管理者が編集・削除できる。
 - Comment本文を編集すると、編集前の本文と編集者を`comment_revisions`に追加し、`updated_at`を更新する。本文が変わらない保存では履歴と`updated_at`を更新しない。
 - 未編集のCommentは`updated_at`が`null`である。
-- 削除済みCommentは通常画面と検索から除外する。運営非表示Commentは通常ユーザーには本文・投稿者を返さず、Topic詳細ではプレースホルダーとして表示する。
+- 削除済みCommentは通常画面と検索から除外し、配下Replyも一般user/memberには表示しない。運営非表示Commentは通常userには本文・投稿者を返さず、Post詳細でプレースホルダーを表示する。その配下の通常Replyは表示する。検索結果のComment抜粋は既存仕様を維持し、Reply検索は追加しない。
+
+## Replyと会話数
+
+### 階層・表示
+
+```text
+Post（会話の起点）
+└─ Comment（Postへの反応・補足）
+   └─ Reply（Commentへの応答）
+```
+
+- `replies.comment_id`の外部キーはcommentsだけを参照する。`parent_reply_id`やReplyを親にするAPI/UIは作らない。Replyの本文は1〜2,000文字で、同じComment内では`created_at ASC, id ASC`の古い順。Commentは従来どおり新しい順。
+- Reply本文と投稿フォームはPost詳細だけに表示する。Home・Post一覧・Topic内Post一覧にはComment/Reply本文を追加しない。検索の既存Comment抜粋は維持する。
+- Commentの「返信」でtextareaと投稿/キャンセルを表示する。Replyには返信ボタン、Helpful、個別view計測を付けない。Commentには既存のHelpfulを維持する。
+- 本文は既存`LinkedText`で安全なURLリンク化と長文の折り返しを行う。インデントは固定1段かつ控えめで、Replyが増えても横方向に深くならない。
+- Replyのリンクは`/posts/[postId]#reply-[replyId]`。画像と返信の取得後に対象アンカーへ移動する。Commentアンカーも維持する。
+
+### 権限・保存
+
+- 本人/adminだけが本文編集・論理削除できる。memberは他人の本文編集・削除不可。member/adminは運営非表示・解除ができる。
+- ブラウザからrepliesへ直接INSERT/UPDATE/DELETEする権限・RLS policyは与えない。書き込みは認証と対象権限を検証する限定RPCだけ。作者・親Commentはトリガーでも変更禁止。作成者ID、削除者ID、非表示操作のIDと日時はDB側で設定する。
+- 本文編集はReply行をロックし、変更前本文のreply_revisions追加とbody/updated_at更新を同一関数内で行う。同文保存・削除・hide/unhideでは編集日時とrevisionを追加しない。
+- reply_revisionsの直接INSERT/UPDATE/DELETEは一般ユーザーに許可せず、SELECTはadminのみ。履歴本文を通常UIには表示しない。
+- 新規Replyは利用可能な親Comment/Postにだけ作成可能。親Commentの非表示中は既存Replyを表示するが、新規返信・本文編集は停止する。親の削除やPost/Topicの非表示等でも通常の書き込みは停止する。
+- 削除/非表示は本文を上書きせず保持する。Reply削除では一般user/memberにプレースホルダーを出さない。adminは削除済み表示と元本文を確認できる。非表示Replyは一般userには本文・作者を隠したプレースホルダー、member/adminには元本文と状態・解除操作を表示する。
+- 親Commentの論理削除では配下Replyの状態を一括変更せず、取得時にツリーごと除外する。adminだけは元のツリーを確認できる。親Commentの運営非表示では通常Replyを残す。
+- 親子の物理削除時のFK CASCADEは管理上の完全削除に備えて残す。通常操作は論理削除なので、Replyとrevisionは保持される。
+
+### 会話数・取得・activity
+
+- 一般向け会話数は通常表示可能なComment数＋Reply数。削除/非表示の本文は数えない。非表示Comment自身は0件だが、その下の有効なReplyは数える。削除Comment配下はすべて0件。削除/非表示のPost/Topic配下も数えない。adminにもこの通常表示基準の数値を表示する。
+- `get_conversation_counts(uuid[])`でPost ID一覧に対してまとめて集計し、Home・Post一覧・Topic詳細・検索のPostカードとPost詳細へ表示する。
+- `get_post_replies_for_display(uuid)`で1Post分を一括取得する。RLSでは非表示元本文を一般userへ公開せず、専用RPCがhidden Replyを安全なプレースホルダー用データに変換する。親CommentがhiddenでもReplyを返せるよう、親の閲覧可否判定は本文を返さないDB helperで行う。
+- Reply追加後はReply一覧と現在のPost詳細・会話数を再取得し、ページ全体の再読み込みはしない。
+- Topic付きPostへのReply INSERTだけTopicのlast_activity_atを更新する。Reply編集・論理削除・hide/unhideは更新しない。
+- Post詳細openの独立計測は未実装のまま維持し、今回の対象外とする。既存のPost表示計測とTopic閲覧計測は変更しない。
+- 既存環境には`supabase/migrations/20261019_add_comment_replies.sql`を手動適用する。リポジトリのschema/SQL作成を実DB適用済みとは扱わない。
 
 ## 論理削除と運営非表示
 
 ### 実装済み
 
-- Topic、Post、Commentには論理削除用の`deleted_at`、`deleted_by`と、運営非表示用の`hidden_at`、`hidden_by`、`hidden_reason`を保持する。
+- Topic、Post、Comment、Replyには論理削除用の`deleted_at`、`deleted_by`と、運営非表示用の`hidden_at`、`hidden_by`、`hidden_reason`を保持する。
 - 通常の削除操作は、既存の削除権限を維持したまま論理削除用RPCを呼ぶ。本文を空文字へ変更せず、関連する画像、Helpful、編集履歴、閲覧履歴も残す。
-- Topicの運営非表示・解除はadminだけが実行できる。Post / Commentではmemberとadminが実行できる。Topicは詳細の「運営管理」欄、Post・Commentは各カードの「…」メニューから操作する。削除・非表示だけでは`last_activity_at`を更新しない。
-- 通常ユーザーのRLSは有効なTopic/Post/Commentだけを直接取得できる。Topic詳細では専用RPCが、非表示Post/Commentを本文・投稿者・画像なしのプレースホルダーに変換して返す。
+- Topicの運営非表示・解除はadminだけが実行できる。Post / Comment / Replyではmemberとadminが実行できる。Topicは詳細の「運営管理」欄、Post・Comment・Replyは各カードの「…」メニューから操作する。削除・非表示だけでは`last_activity_at`を更新しない。
+- 通常ユーザーのRLSは有効なTopic/Post/Comment/Replyだけを直接取得できる。Post詳細では専用RPCが、非表示Post/Comment/Replyを本文・投稿者・画像なしのプレースホルダー用データに変換して返す。Topic内のPost一覧では会話本文を表示しない。
 - Post詳細と一覧からの編集開始時には認証必須の`get_post_for_display()`で1件を取得する。Topic未設定を許可しつつ、削除や親Topicの利用可否を判定する。一般userには非表示Post / Commentをプレースホルダーとして返し、元本文・投稿者・画像は返さない。memberとadminには運営確認用の元データを返すが、削除済みデータはadminだけに返す。
 - adminはRLS上、削除済み・非表示済みの元データとrevisionを確認できる。
 
@@ -314,7 +354,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 
 ### 実装済み
 
-- 編集前本文はPost用・Comment用の別テーブルへ編集ごとに追加保存する。履歴は上書きしない。
+- 編集前本文はPost用・Comment用・Reply用の別テーブルへ編集ごとに追加保存する。履歴は上書きしない。
 - 履歴本文は通常画面では取得・表示しない。
 - 編集処理はDB関数で行い、履歴保存と本文・編集日時更新を同じトランザクションとして実行する。
 
@@ -331,7 +371,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 再度押すと自分のHelpfulを取り消す。
 - 自分を含むすべてのPost・CommentにHelpfulできる。
 - 件数と、自分がHelpful済みかを表示する。操作後は一覧を再取得して状態を更新する。
-- Helpfulは`post_helpful`と`comment_helpful`に分けて保存し、対象のPostまたはCommentが削除されると連動して削除される。
+- Helpfulは`post_helpful`と`comment_helpful`に分けて保存し、対象のPostまたはCommentが管理上物理削除されると連動して削除される。通常の論理削除・運営非表示では保持する。Reply用Helpfulは作らない。
 
 ### 制約
 
@@ -390,7 +430,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 
 - 通知
 - 一般ファイル添付
-- コメントへの入れ子返信
+- Replyへのさらに下の返信（現仕様では作成しない）
 - Topicごとの公開範囲
 - グループ機能
 - そのほか、現在の仕様に明記されていない機能

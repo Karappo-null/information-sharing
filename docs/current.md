@@ -1,6 +1,6 @@
 # 現在の開発状態
 
-最終更新: 2026-10-18
+最終更新: 2026-10-19
 
 ## 現在実装済みの機能
 
@@ -21,7 +21,8 @@
 - Topic詳細のadmin専用「運営管理」欄と、Post / Commentの「…」メニューからの非表示・解除操作
 - admin向けの削除済み・非表示状態バッジと、一般ユーザー向けの運営非表示プレースホルダー表示
 - Post編集画面での画像追加、削除予定、保存前プレビューの取り消し
-- Postへの一段階コメント・編集・削除
+- Post詳細でのCommentとReplyの投稿・編集・論理削除。ReplyはCommentだけを親とする3階層固定で、古い順に表示する。本人/admin編集削除、member/admin非表示・解除、編集履歴とアンカーを実装。
+- Home・Post一覧・Topic内Post一覧は会話数（有効なComment＋Reply）と詳細リンクを表示。削除Commentの配下は通常表示しない。hidden Commentはプレースホルダーで、通常Replyは残す。ReplyにはHelpful・個別view・検索を追加しない。
 - Post / Comment本文の長い英数字・URLの折り返しと、HTTP(S) URLの安全な自動リンク化（新しいタブ）。共通表示で一覧の行数制限とカード遷移を維持。
 - `user`（一般ユーザー）／`member`（研究メンバー・限定運営）／`admin`（管理者）。memberの追加権限はPost分類とPost／Comment非表示・解除で、他人の本文編集・削除は許可しない
 - SupabaseのDB、Storage、RLSを作成するSQL
@@ -29,6 +30,7 @@
 
 ## 現在作業中の内容
 
+- 2026-10-19にReply実装と移行SQLを作成。実Supabaseには未適用。`supabase/migrations/20261019_add_comment_replies.sql`を全文適用した後、user/member/adminで作成・編集履歴・削除ツリー・非表示・会話数・スマホ表示を確認する必要がある。Post詳細閲覧計測は次タスクで、今回は追加していない。
 - 2026-10-18にEEW表示を実装。ユーザーからUbuntu→parser→取り込みAPI→Supabaseの稼働報告を受領。表示側は実DBへの接続・PC/スマホ実機確認待ち。DB/RLS・取り込みAPIは今回変更していない。
 - Post詳細とmemberの限定運営を実装。2026-10-16にユーザーから`supabase/migrations/20261014_member_moderation_and_post_detail.sql`適用後の関数定義と、memberの操作不具合が解消したとの報告を受けた。3roleの権限拒否を含む網羅的な実DB確認は別途必要。
 

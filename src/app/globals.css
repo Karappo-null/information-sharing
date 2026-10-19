@@ -4,8 +4,8 @@ body { margin: 0; font-family: Arial, sans-serif; }
 button, input, textarea { font: inherit; }
 button { cursor: pointer; }
 article[id^="post-"] [aria-label^="表示回数"] { transform: translateY(0.375rem); }
-article[id^="post-"]:has([data-content-status="inactive"]),
-div[id^="comment-"]:has([data-content-status="inactive"]) { background-color: #edf0ef; border-color: #cbd2cf; }
+article[id^="post-"]:has(> div:first-child [data-content-status="inactive"]),
+div[id^="comment-"]:has(> div:first-child [data-content-status="inactive"]) { background-color: #edf0ef; border-color: #cbd2cf; }
 @media (min-width: 1024px) {
   main:has(.app-sidebar) > .mx-auto { margin-left: 15rem; margin-right: 0; max-width: min(72rem, calc(100% - 15rem)); }
 }

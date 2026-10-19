@@ -473,6 +473,24 @@
 - 訓練・想定や古い電文を本物の現在の速報と取り違えないようにするため。
 - 実装済みだが、実DB・スマホ実機での表示確認は未実施。
 
+## Post→Comment→Replyの3階層に固定する（2026-10-19）
+
+決定:
+
+- Postを会話の起点、CommentをPostへの反応・補足、ReplyをCommentへの応答とする。独立したrepliesテーブルはcommentsのみを親とし、ReplyへのReplyは作らない。
+- Post詳細に会話を集約し、一覧カードにはComment/Reply本文を表示しない。検索の既存Comment抜粋は維持し、Reply検索は今回追加しない。
+- CommentにはHelpfulを維持し、ReplyにはHelpfulも個別viewも追加しない。Post詳細openの独立計測は次タスクに分ける。
+- Replyにも本人/adminの編集・論理削除と編集前本文の履歴、member/adminの運営非表示・解除を適用する。他人の本文所有権をmemberへ広げない。
+- Commentの論理削除では一般user/memberに配下Replyごと表示しない。Reply単体の論理削除も一般user/memberには表示せず、削除プレースホルダーも出さない。adminは状態と元本文を確認できる。
+- hidden Commentは一般userにはプレースホルダーで、その下の通常Replyは表示する。hidden Replyだけがプレースホルダーになる。Replyは古い順。
+- 会話数は通常表示可能なComment＋Reply。hidden Comment自体は除外し、その下の通常Replyは含む。deleted Comment配下は含めない。
+
+理由・確認元:
+
+- 2026-10-19のユーザー指示と、その後の削除・非表示ルール修正に基づく。無限ネストを避け、補足的な会話を必要以上に複雑化させず、元データ・履歴を保持するため。
+- 検索や詳細閲覧計測より、Replyの作成・閲覧・編集・削除・モデレーションを優先するため。
+- この決定は以前の「一段階のみ・入れ子返信未決定」を更新する。過去historyは書き換えない。実装と移行SQLは作成済みで、実DB適用・実機確認は未実施。
+
 ## 今後の追記方法
 
 ChatGPTで設計を確定した際は、少なくとも次の情報を追加する。

@@ -64,6 +64,7 @@ const context = {
   usePostViewObserver: () => null, postLink: (post) => `/posts/${post.id}`, commentLink: (comment) => `/posts/${comment.post_id}#comment-${comment.id}`,
   Link: ({ href, children }) => React.createElement("a", { href }, children),
   PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null,
+  ConversationCount: () => null, ReplyThread: () => null,
   HelpfulButton: () => null, ViewCount: () => null, formatDate: () => "日時", formatContentDate: () => "日時",
 };
 const body = "日本語 " + "A".repeat(150) + "\nhttps://example.com/" + "a".repeat(200);
