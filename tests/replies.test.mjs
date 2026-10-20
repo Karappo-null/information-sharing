@@ -223,17 +223,18 @@ test("Conversation counts are fetched once for all Post IDs, not per card", asyn
   const attach = getFunction("attachConversationCounts", {
     supabase: { rpc: async (name, args) => {
       called++;
+      if (name === "get_post_view_counts") return { data: [], error: null };
       assert.equal(name, "get_conversation_counts");
       assert.equal(JSON.stringify(args.p_post_ids), '["one","two"]');
       return { data: [{ post_id: "one", conversation_count: "8" }], error: null };
     } }, canModerate: false, setNotice: () => assert.fail("no error expected"),
   });
   const result = await attach([{ id: "one" }, { id: "two" }]);
-  assert.equal(called, 1);
+  assert.equal(called, 2);
   assert.equal(result[0].conversationCount, 8);
   assert.equal(result[1].conversationCount, 0);
   assert.equal((await attach([])).length, 0);
-  assert.equal(called, 1);
+  assert.equal(called, 2);
   assert.equal((appSource.match(/<ReplyProvider /g) ?? []).length, 1);
 });
 

@@ -18,7 +18,7 @@
 - 検索イベントと検索結果クリックの記録
 - Topic詳細の閲覧履歴と、Postカードが50%以上画面内に入った時の表示履歴の記録・総回数表示
 - Post詳細を開いた履歴を独立したpost_detail_viewsへ記録。既存impression（詳細画面での50%表示も含む）を維持し、詳細閲覧も同一ユーザー・同一Postの直近1分はDBで重複抑止する。生ログの一般向け閲覧・直接更新は許可しない。
-- PostのHelpful右隣に会話数を共通表示。Post単位の表示/詳細閲覧数はmember/adminだけに補助表示し、内部集計RPCも同roleに制限。Comment/Replyは共通textareaでEnter改行・ボタン送信・IME誤送信防止・キャンセル・送信中ロックを統一し、通常カードを白背景と薄いborderへ整理。
+- PostのHelpful右隣に会話数を共通表示。Post表示回数はuser/member/adminへ表示し、詳細閲覧数と内部集計RPCはmember/admin限定。Comment/Replyは共通textareaでEnter改行・ボタン送信・IME誤送信防止・キャンセル・送信中ロックを統一し、通常カードを白背景と薄いborderへ整理。
 - Topic / Post / Commentの論理削除と、adminによる運営非表示・解除用のDB状態・RLS・RPC
 - Topic詳細のadmin専用「運営管理」欄と、Post / Commentの「…」メニューからの非表示・解除操作
 - admin向けの削除済み・非表示状態バッジと、一般ユーザー向けの運営非表示プレースホルダー表示

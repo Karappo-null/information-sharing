@@ -23,7 +23,7 @@ function get(name, context) {
 }
 const post = { id: "post", helpfulCount: 5, conversationCount: 8, viewCount: 124, detailViewCount: 31 };
 
-test("Reactions place Helpful before conversation; view metrics are member/admin only", () => {
+test("Impressions are visible to all roles, detail views remain member/admin only", () => {
   const context = { React, postLink: () => "/posts/post", Link: ({ children, ...props }) => React.createElement("a", props, children),
     ChartNoAxesColumn: () => React.createElement("svg", { "data-icon": "impression" }), Eye: () => React.createElement("svg", { "data-icon": "detail" }), MessageCircle: () => null, ThumbsUp: () => null };
   for (const name of ["HelpfulButton", "ConversationCount", "PostEngagement"]) context[name] = get(name, context);
@@ -31,9 +31,9 @@ test("Reactions place Helpful before conversation; view metrics are member/admin
     const html = renderToStaticMarkup(React.createElement(context.PostEngagement, { post, controls: { user: { role }, busy: false } }));
     assert(html.includes("役に立った 5")); assert(html.includes("会話数 8"));
     assert(html.indexOf("役に立った") < html.indexOf("会話数"));
-    assert.equal(html.includes('aria-label="表示回数 124"'), role !== "user");
+    assert(html.includes('aria-label="表示回数 124"'));
     assert.equal(html.includes('aria-label="詳細閲覧数 31"'), role !== "user");
-    assert.equal(html.includes('data-icon="impression"'), role !== "user");
+    assert(html.includes('data-icon="impression"'));
     assert.equal(html.includes('data-icon="detail"'), role !== "user");
     assert(!html.includes("表示 124")); assert(!html.includes("詳細 31"));
     assert(!html.includes("<a"), "conversation count is not a navigation link");
@@ -43,20 +43,21 @@ test("Reactions place Helpful before conversation; view metrics are member/admin
   for (const name of ["HomePostSummary", "SearchPosts", "PostCard"]) assert(functions[name].includes("<PostEngagement"), name);
 });
 
-test("Ordinary user does not request internal counts; member gets one batch, not per card", async () => {
+test("User requests impression totals only; member requests internal totals, both batched", async () => {
   for (const canModerate of [false, true]) {
     const calls = [];
     const attach = get("attachConversationCounts", { canModerate, setNotice: () => assert.fail("unexpected error"),
       supabase: { rpc: async (name, args) => {
         calls.push(name); assert.equal(JSON.stringify(args.p_post_ids), '["one","two"]');
-        return { data: name === "get_conversation_counts" ? [{ post_id: "one", conversation_count: 8 }] : [{ post_id: "one", impression_count: 124, detail_view_count: 31 }], error: null };
+        if (name !== "get_conversation_counts") assert.equal(name, canModerate ? "get_post_internal_view_counts" : "get_post_view_counts");
+        return { data: name === "get_conversation_counts" ? [{ post_id: "one", conversation_count: 8 }] : canModerate ? [{ post_id: "one", impression_count: 124, detail_view_count: 31 }] : [{ post_id: "one", view_count: 124 }], error: null };
       } } });
     const rows = await attach([{ id: "one" }, { id: "two" }]);
     assert.equal(rows[0].conversationCount, 8);
     assert.equal(rows[0].detailViewCount, canModerate ? 31 : undefined);
-    assert.equal(rows[0].viewCount, canModerate ? 124 : undefined);
-    assert.equal(calls.length, canModerate ? 2 : 1);
-    await attach([]); assert.equal(calls.length, canModerate ? 2 : 1);
+    assert.equal(rows[0].viewCount, 124);
+    assert.equal(calls.length, 2);
+    await attach([]); assert.equal(calls.length, 2);
   }
 });
 
@@ -114,7 +115,7 @@ function definition(text, name) {
   const start = text.indexOf(`create or replace function public.${name}(`);
   return text.slice(start, text.indexOf("$$;", start) + 3);
 }
-test("RPC returns aggregates only for member/admin, legacy count uses same gate, logs remain private", () => {
+test("Detail totals remain member/admin only; public impression RPC returns no raw logs or detail totals", () => {
   const metrics = definition(sql, "get_post_internal_view_counts");
   assert(metrics.includes("auth.uid() is null or not public.can_moderate()"));
   assert(metrics.includes("security definer set search_path = public"));
@@ -123,8 +124,17 @@ test("RPC returns aggregates only for member/admin, legacy count uses same gate,
   assert(sql.includes("from public, anon, authenticated"));
   assert(sql.includes("to authenticated"));
   assert(!sql.includes("grant select")); assert(!sql.includes("create policy"));
-  for (const name of ["get_post_internal_view_counts", "get_post_view_counts", "get_conversation_counts"]) assert.equal(definition(sql, name), definition(schema, name));
-  assert(definition(sql, "get_post_view_counts").includes("get_post_internal_view_counts(p_post_ids)"));
+  for (const name of ["get_post_internal_view_counts", "get_conversation_counts"]) assert.equal(definition(sql, name), definition(schema, name));
+  const publicCounts = read("../supabase/migrations/20261021_public_post_impression_counts.sql");
+  assert.equal(definition(publicCounts, "get_post_view_counts"), definition(schema, "get_post_view_counts"));
+  assert(publicCounts.includes("auth.uid() is null"));
+  assert(publicCounts.includes("p.hidden_at is null or public.can_moderate()"));
+  assert(publicCounts.includes("p.deleted_at is null"));
+  assert(publicCounts.includes("t.deleted_at is null and t.hidden_at is null"));
+  assert(publicCounts.includes("returns table(post_id uuid, view_count bigint)"));
+  assert(!publicCounts.includes("get_post_internal_view_counts("));
+  assert(!publicCounts.includes("public.post_detail_views"));
+  assert(!publicCounts.includes("grant select"));
 });
 
 test("Conversation totals exclude inactive parents and children for every role", () => {

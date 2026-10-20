@@ -158,14 +158,14 @@ export default function ShareboardApp({ page, topicId, postId, eewId, initialQue
     const ids = items.map((post) => post.id);
     const [conversation, metrics] = await Promise.all([
       supabase.rpc("get_conversation_counts", { p_post_ids: ids }),
-      canModerate ? supabase.rpc("get_post_internal_view_counts", { p_post_ids: ids }) : Promise.resolve({ data: [], error: null }),
+      supabase.rpc(canModerate ? "get_post_internal_view_counts" : "get_post_view_counts", { p_post_ids: ids }),
     ]);
     if (conversation.error) setNotice("会話数を読み込めませんでした。移行SQLの適用状況を確認してください。");
     if (metrics.error) setNotice("閲覧指標を読み込めませんでした。移行SQLの適用状況を確認してください。");
     const counts = Object.fromEntries(((conversation.data ?? []) as { post_id: string; conversation_count: number | string }[]).map((row) => [row.post_id, Number(row.conversation_count)]));
-    const views = Object.fromEntries(((metrics.data ?? []) as { post_id: string; impression_count: number | string; detail_view_count: number | string }[]).map((row) => [row.post_id, row]));
+    const views = Object.fromEntries(((metrics.data ?? []) as { post_id: string; view_count?: number | string; impression_count?: number | string; detail_view_count?: number | string }[]).map((row) => [row.post_id, row]));
     return items.map((post) => ({ ...post, conversationCount: conversation.error ? post.conversationCount : counts[post.id] ?? 0,
-      viewCount: canModerate && !metrics.error ? Number(views[post.id]?.impression_count ?? 0) : undefined,
+      viewCount: !metrics.error ? Number(views[post.id]?.impression_count ?? views[post.id]?.view_count ?? 0) : undefined,
       detailViewCount: canModerate && !metrics.error ? Number(views[post.id]?.detail_view_count ?? 0) : undefined }));
   }
   async function loadTopicPosts(topic: Topic) { if (!supabase) return; const { data, error } = await supabase.rpc("get_topic_posts_for_display", { p_topic_id: topic.id }); if (error) return setNotice(error.message); const next = await hydratePosts((data ?? []) as Post[]); if (!next) return; setPosts(await attachConversationCounts(next)); await loadImageUrls(next.flatMap((post) => post.post_images ?? [])); }
@@ -287,7 +287,7 @@ export default function ShareboardApp({ page, topicId, postId, eewId, initialQue
       setActivePost((previous) => previous?.id === postId ? { ...previous, viewCount: Number(row.impression_count), detailViewCount: Number(row.detail_view_count) } : previous);
     } catch { /* Metrics must not interrupt reading the Post. */ }
   }, [postId, canModerate]);
-  async function recordPostView(id: string) { if (!supabase) return; const { data } = await supabase.rpc("record_post_view", { p_post_id: id }); if (data !== null && canModerate) { setActivePost((previous) => previous?.id === id ? { ...previous, viewCount: Number(data) } : previous); setPosts((previous) => previous.map((post) => post.id === id ? { ...post, viewCount: Number(data) } : post)); } }
+  async function recordPostView(id: string) { if (!supabase) return; const { data } = await supabase.rpc("record_post_view", { p_post_id: id }); if (data !== null) { setActivePost((previous) => previous?.id === id ? { ...previous, viewCount: Number(data) } : previous); setPosts((previous) => previous.map((post) => post.id === id ? { ...post, viewCount: Number(data) } : post)); } }
   async function deletePost(post: Post) { if (!supabase || !window.confirm("この投稿を削除します。")) return; const { error } = await supabase.rpc("soft_delete_post", { p_post_id: post.id }); if (error) return setNotice(error.message); await refreshCurrentPage(); }
   async function deleteImage(image: ImageRecord) { if (!supabase || !window.confirm("この画像を削除します。")) return; const { error: storageError } = await supabase.storage.from(bucket).remove([image.storage_path]); if (storageError) return setNotice(storageError.message); const { error } = await supabase.from("post_images").delete().eq("id", image.id); if (error) return setNotice(error.message); await refreshCurrentPage(); }
   async function togglePostHelpful(post: Post) { if (!supabase || !currentUser) return; const result = post.helpfulByCurrentUser ? await supabase.from("post_helpful").delete().eq("post_id", post.id).eq("user_id", currentUser.id) : await supabase.from("post_helpful").insert({ post_id: post.id, user_id: currentUser.id }); if (result.error) return setNotice(result.error.message); await refreshCurrentPage(); }
@@ -376,9 +376,9 @@ function PostEngagement({ post, controls }: { post: Post; controls: PostControls
   const internal = controls.user?.role === "member" || controls.user?.role === "admin";
   return <div data-no-post-navigation className="mt-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
     {!inactive && <div className="inline-flex items-center gap-3"><HelpfulButton count={post.helpfulCount ?? 0} active={Boolean(post.helpfulByCurrentUser)} disabled={controls.busy} onClick={() => void controls.onToggleHelpful(post)} /><ConversationCount post={post} /></div>}
-    {internal && <div className="inline-flex flex-wrap items-center gap-3 text-xs text-[#71847b]" aria-label="運営用閲覧指標">
+    {(internal || !inactive) && <div className="inline-flex flex-wrap items-center gap-3 text-xs text-[#71847b]" aria-label="閲覧指標">
       <span className="inline-flex items-center gap-1" aria-label={`表示回数 ${post.viewCount ?? "未取得"}`} title="表示回数"><ChartNoAxesColumn aria-hidden="true" size={14} />{post.viewCount === undefined ? "—" : post.viewCount.toLocaleString("ja-JP")}</span>
-      <span className="inline-flex items-center gap-1" aria-label={`詳細閲覧数 ${post.detailViewCount ?? "未取得"}`} title="詳細閲覧数"><Eye aria-hidden="true" size={14} />{post.detailViewCount === undefined ? "—" : post.detailViewCount.toLocaleString("ja-JP")}</span>
+      {internal && <span className="inline-flex items-center gap-1" aria-label={`詳細閲覧数 ${post.detailViewCount ?? "未取得"}`} title="詳細閲覧数"><Eye aria-hidden="true" size={14} />{post.detailViewCount === undefined ? "—" : post.detailViewCount.toLocaleString("ja-JP")}</span>}
     </div>}
   </div>;
 }
