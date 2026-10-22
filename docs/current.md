@@ -1,6 +1,6 @@
 # 現在の開発状態
 
-最終更新: 2026-10-20
+最終更新: 2026-10-22
 
 ## 現在実装済みの機能
 
@@ -15,6 +15,7 @@
 - Postへの画像添付・削除・拡大表示（ブラウザでデコード可能な画像を30MBまで受け付け、WebPへ最適化）
 - PostとCommentへのHelpfulの記録・取り消し・件数表示（自分の投稿・コメントも対象）
 - PostとCommentの編集日時表示、編集前本文の履歴保存
+- Post詳細での新規Comment画像添付（最大4枚、既存WebP最適化と非公開Storage・ライトボックスを再利用）。新規Commentのキャンセルボタンを削除し、共通textareaの入力を通常サイズ/通常の太さへ変更。
 - 検索イベントと検索結果クリックの記録
 - Topic詳細の閲覧履歴と、Postカードが50%以上画面内に入った時の表示履歴の記録・総回数表示
 - Post詳細を開いた履歴を独立したpost_detail_viewsへ記録。既存impression（詳細画面での50%表示も含む）を維持し、詳細閲覧も同一ユーザー・同一Postの直近1分はDBで重複抑止する。生ログの一般向け閲覧・直接更新は許可しない。
@@ -31,6 +32,8 @@
 - EEW取り込みAPI（`POST /api/ingest/eew`）と、ログイン後の地震情報一覧`/eew`・詳細`/eew/[id]`。1電文1カード、状態別の配色とラベル、日本時間の発表日時、手動更新。
 
 ## 現在作業中の内容
+
+- Comment画像の実装・適用用SQLを作成。supabase/migrations/20261022_comment_images.sqlは実DB未適用。SQL適用後、user/member/adminの保存・画像表示・非表示/削除時の保護、スマホでの選択/IME入力を実機確認する。本文は必須。Replyへの画像追加と既存Comment画像の編集は対象外。RPC送信後の失敗では安全のためファイルを保持し、孤立ファイルが残る可能性がある。
 
 - 2026-10-20にPost詳細閲覧の独立計測を追加。`supabase/migrations/20261020_add_post_detail_views.sql`は実DB未適用。SQL適用後、user/member/adminで記録・1分重複抑止・生ログの権限拒否を確認する。Home・Post一覧・Topic内Post一覧・検索Post結果には既に会話本文が出ないことをテストで確認し、専用Comment検索結果は維持した。実ブラウザのPC/スマホ・戻る時のスクロール位置は別途確認が必要。
 - 続いて表示/入力を整理。会話数から非表示Comment配下のReplyも除外する新仕様に変更した（本文の既存表示は維持）。`supabase/migrations/20261020_post_metrics_and_conversation_ui.sql`も未適用。先の詳細閲覧テーブル移行の後に実行し、3roleの指標表示と集計RPCの拒否・実機での改行/IME入力を確認する必要がある。commit/pushは行わない。

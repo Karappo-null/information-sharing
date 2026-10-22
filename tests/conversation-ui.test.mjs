@@ -73,7 +73,7 @@ function formHarness() {
   return { render(props) { index = 0; return exports.default(props); } };
 }
 const textarea = (tree) => tree.props.children[0].props.children[1];
-const buttons = (tree) => tree.props.children[1].props.children;
+const buttons = (tree) => tree.props.children[2].props.children;
 const event = () => ({ preventDefault() {}, currentTarget: {} });
 
 test("Shared textarea keeps multiline text and has no Enter-submit shortcut", async () => {
@@ -103,7 +103,8 @@ test("Comment/Reply share cancel, loading and failed-submit retention; double su
   assert.equal(textarea(form.render(props)).props.value, "保存する本文");
   buttons(form.render(props))[1].props.onClick();
   assert.equal(textarea(form.render(props)).props.value, "");
-  assert(functions.PostCard.includes('<ConversationForm label="コメントを書く"'));
+  assert(functions.PostCard.includes("<CommentComposer"));
+  assert(read("../src/app/components/comment-composer.tsx").includes('<ConversationForm label="コメントを書く"'));
   assert(read("../src/app/components/comment-replies.tsx").includes("return <ConversationForm initial={initial}"));
   assert(!functions.PostCard.includes('<input name="body"'));
   assert(functions.PostCard.includes('"border-[#e4ebe6] bg-white"'));

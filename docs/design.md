@@ -1,6 +1,6 @@
 # 現在の詳細設計
 
-最終更新: 2026-10-20
+最終更新: 2026-10-22
 
 ## 情報の扱い
 
@@ -73,6 +73,7 @@
 | `comment_helpful` | `id`, `comment_id`, `user_id`, `created_at` | Commentへの「役に立った」 |
 | `post_revisions` | `id`, `post_id`, `editor_id`, `body`, `created_at` | Post編集前本文の履歴 |
 | `comment_revisions` | `id`, `comment_id`, `editor_id`, `body`, `created_at` | Comment編集前本文の履歴 |
+| `comment_images` | `id`, `comment_id`, `storage_path`, `created_at` | Comment添付画像の対応。通常削除では保持 |
 | `replies` | `id`, `comment_id`, `author_id`, `body`, `created_at`, `updated_at`, `deleted_at`, `deleted_by`, `hidden_at`, `hidden_by`, `hidden_reason` | Commentへの返信。再帰的な親Reply列は持たない |
 | `reply_revisions` | `id`, `reply_id`, `editor_id`, `body`, `created_at` | Reply編集前本文の履歴 |
 | `search_events` | `id`, `user_id`, `query`, `result_count`, `searched_at` | 検索イベント |
@@ -303,7 +304,12 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 作成者本人または管理者が編集・削除できる。
 - Comment本文を編集すると、編集前の本文と編集者を`comment_revisions`に追加し、`updated_at`を更新する。本文が変わらない保存では履歴と`updated_at`を更新しない。
 - 未編集のCommentは`updated_at`が`null`である。
-- Commentの新規入力・編集とReplyの入力・編集は共通ConversationFormを使う。3行のtextareaでEnterは改行、送信/保存ボタンで確定し、Enterショートカットは設けない。composition中のsubmitも抑止する。空欄・送信中の送信を無効化し、連続送信をロックする。失敗時は入力を保持し、キャンセルで入力を破棄する。
+- Commentの新規入力・編集とReplyの入力・編集は共通ConversationFormを使う。3行のtextareaでEnterは改行、送信/保存ボタンで確定し、Enterショートカットは設けない。composition中のsubmitも抑止する。空欄・送信中の送信を無効化し、連続送信をロックする。失敗時は入力を保持する。新規Commentにはキャンセルボタンを出さず、Comment編集・Replyでは維持する。textareaと継承元のラベルをtext-base/font-normalにして、入力文字を縮小・太字化しない。
+- Post詳細の新規Commentに写真選択・プレビュー・選択取り消しを追加する。本文は従来どおり必須（1〜2,000文字）。画像は最大4枚、image/*で選択し既存prepareImageで30MB以下・ブラウザでデコード可能な画像を長辺1920px以内・WebP品質0.82へ変換する。Reply画像とComment編集時の画像変更は今回対象外。
+- 非公開post-images bucketの「自分のID/comments/UUID.webp」へ最適化後の画像のみアップロードする。create_comment_with_images RPCが認証・親Post/Topicの有効状態・4枚上限・Storage所有者を検証し、Commentと画像レコードを同一トランザクションで作成する。画像情報失敗時には本文・activity更新もロールバックする。
+- comment_imagesの直接書き込みをブラウザroleへ許可しない。RLSとStorage SELECT policyで、有効なComment/Post/Topicに限定する（既存のmember非表示確認・admin削除済み確認は維持）。通常ユーザーの非表示プレースホルダーに画像を出さない。論理削除/非表示では画像・対応レコードを保持する。
+- Post詳細でComment ID一覧に対して画像メタデータを一括取得し、既存の画像ダウンロード・ライトボックスを使う。一覧/検索へComment画像は追加しない。送信成功後はフォームを初期化し詳細/会話数を再取得する。送信前のアップロード失敗では今回のファイルだけ削除を試みるが、RPC送信後の失敗ではコミット済みの可能性があるためファイルを削除せず保持する。未参照ファイルが残る場合があり、自動完全削除は今回実装しない。
+- 既存環境にはsupabase/migrations/20261022_comment_images.sqlを手動適用する。既存の画像bucket・Post画像処理・Comment/Reply本文編集権限・Helpful・閲覧計測は変更しない。
 - 通常Comment/Replyは白背景・薄いborder・角丸・paddingで統一する。Replyのインデントは固定1段で小さく保つ。削除/運営非表示の既存グレー表示・状態バッジ・プレースホルダーは維持する。
 - 削除済みCommentは通常画面と検索から除外し、配下Replyも一般user/memberには表示しない。運営非表示Commentは通常userには本文・投稿者を返さず、Post詳細でプレースホルダーを表示する。その配下の通常Replyは表示する。検索結果のComment抜粋は既存仕様を維持し、Reply検索は追加しない。
 

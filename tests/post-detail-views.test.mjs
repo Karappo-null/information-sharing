@@ -86,7 +86,7 @@ test("Home/Posts/Topic/search Post cards omit Comment bodies; detail preserves c
     Link: ({ children }) => children, LinkedText: ({ text }) => text, ReplyThread: () => null,
     SectionTitle: () => null, TopicCard: () => null, Empty: () => null,
     PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null,
-    PostEngagement: () => null, ConversationForm: () => null, ConversationCount: () => "会話数", HelpfulButton: () => null, ViewCount: () => null,
+    PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => "会話数", HelpfulButton: () => null, ViewCount: () => null,
     formatDate: () => "日時", formatContentDate: () => "日時",
   };
   context.HomePostSummary = getFunction("HomePostSummary", context);
