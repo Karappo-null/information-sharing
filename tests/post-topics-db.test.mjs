@@ -1,0 +1,188 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+
+// Optional local PostgreSQL WASM runtime. Never connects to Supabase.
+// PGLITE_MODULE points to an externally installed @electric-sql/pglite package.
+const require = createRequire(import.meta.url);
+let PGlite;
+try { ({ PGlite } = require(process.env.PGLITE_MODULE || '@electric-sql/pglite')); }
+catch (error) { if (process.env.PGLITE_MODULE) throw error; }
+const read = (path) => fs.readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const managed = `
+create role anon; create role authenticated; create role authenticator login;
+grant anon, authenticated to authenticator;
+create schema auth; create schema storage;
+create table auth.users(id uuid primary key, raw_user_meta_data jsonb, email text);
+create function auth.uid() returns uuid language sql stable as $$
+  select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+$$;
+grant usage on schema public, auth, storage to anon, authenticated;
+grant execute on function auth.uid() to anon, authenticated;
+create table storage.buckets(id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+create table storage.objects(id uuid default gen_random_uuid(), bucket_id text, name text, owner_id text);
+alter table storage.objects enable row level security;
+create function storage.foldername(text) returns text[] language sql immutable as $$ select string_to_array($1, '/'); $$;
+create function storage.extension(text) returns text language sql immutable as $$ select split_part($1, '.', -1); $$;
+`;
+const ids = {
+  user: '10000000-0000-0000-0000-000000000001',
+  other: '10000000-0000-0000-0000-000000000002',
+  member: '10000000-0000-0000-0000-000000000003',
+  admin: '10000000-0000-0000-0000-000000000004',
+};
+const hidden = ['a2fb3cd2-79bf-4273-9c1c-a7016db2e8c2','d862653c-9955-46a5-b5cf-b6a8490248f9','6faa0613-7357-4af9-8cc9-65b75ea52284'];
+
+async function bootstrap(db, schema) {
+  await db.exec(managed);
+  await db.exec(schema);
+  // Supabase default table grants; policies/RPC revokes still determine access.
+  await db.exec('grant select, insert, update, delete on all tables in schema public to authenticated;');
+  for (const [role, id] of Object.entries(ids)) {
+    await db.query(`insert into auth.users(id,raw_user_meta_data) values($1, $2)`, [id, {display_name:role}]);
+    await db.query('update public.profiles set role = $1 where id = $2', [role === 'other' ? 'user' : role, id]);
+  }
+}
+
+test('Phase 2 executes against a production-shaped Phase 1 database', { skip: !PGlite }, async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  // Pin the pre-cutover baseline: HEAD will change after this feature is committed.
+  const legacy = execFileSync('git', ['show', '9abcb6386497cfacd44555f4291a7e42a871b6e7:supabase/schema.sql'], {encoding:'utf8'});
+  await bootstrap(db, legacy);
+  await db.exec(`create policy "Authenticated users edit topics" on public.topics for update to authenticated using(true) with check(true);`);
+  for (const id of hidden) await db.query(`insert into topics(id,title,author_id,hidden_at,hidden_by) values($1,'hidden',$2,now(),$2)`, [id,ids.admin]);
+  const active = (await db.query(`insert into topics(title,author_id,last_activity_at) values('active',$1,'2000-01-01') returning id`, [ids.user])).rows[0].id;
+  const active2 = (await db.query(`insert into topics(title,author_id,last_activity_at) values('second',$1,'2000-01-01') returning id`, [ids.user])).rows[0].id;
+  const oldPost = (await db.query(`insert into posts(topic_id,body,author_id) values($1,'preserved',$2) returning id`, [hidden[0],ids.user])).rows[0].id;
+  await db.exec(`create table post_topics(post_id uuid references posts(id) on delete cascade, topic_id uuid references topics(id) on delete cascade, created_at timestamptz not null default now(), created_by uuid references profiles(id) on delete set null, primary key(post_id,topic_id)); create index post_topics_topic_post_idx on post_topics(topic_id,post_id); alter table post_topics enable row level security; revoke all on post_topics from public,anon,authenticated; insert into post_topics(post_id,topic_id) select id,topic_id from posts where topic_id is not null;`);
+  const before = (await db.query('select id,last_activity_at from topics order by id')).rows;
+  await db.exec(read('supabase/migrations/20261031_post_topics_phase2_pause.sql'));
+  await t.test('unexpected hidden Topic aborts the entire cutover and leaves pause active', async () => {
+    const extra = (await db.query(`insert into topics(title,author_id,hidden_at,hidden_by) values('unreviewed',$1,now(),$1) returning id`,[ids.admin])).rows[0].id;
+    await assert.rejects(db.exec(read('supabase/migrations/20261031_post_topics_phase2.sql')), error => error.message.includes('Hidden Topic review has changed'));
+    await db.exec('rollback');
+    assert.equal((await db.query(`select to_regclass('public.phase2_topic_hidden_archive') value`)).rows[0].value,null);
+    assert.equal((await db.query('select paused from post_topics_cutover_control')).rows[0].paused,true);
+    assert.equal((await db.query(`select count(*)::int n from pg_constraint where conname='posts_topic_id_fkey'`)).rows[0].n,1);
+    await db.query('delete from topics where id=$1',[extra]);
+  });
+  await db.exec(read('supabase/migrations/20261031_post_topics_phase2.sql'));
+  await db.exec(read('supabase/checks/20261031_post_topics_phase2_verify.sql'));
+  const recovery = (await db.query(read('supabase/checks/20261101_post_topics_phase2_recovery_verify.sql'))).rows[0];
+  assert.equal(recovery.checks.paused, true);
+  assert.equal(recovery.checks.missing_legacy_links, 0);
+  assert.equal(recovery.archived_topics.length, 3);
+  assert(recovery.archived_topics.every(topic => topic.topic_retained && topic.deletion_time_matches && topic.deletion_actor_matches && topic.changed_or_missing_posts === 0 && topic.missing_preserved_associations === 0));
+  assert.deepEqual(recovery.legacy_dependent_functions, []);
+  assert.deepEqual((await db.query('select id,last_activity_at from topics order by id')).rows, before);
+  assert.equal((await db.query('select count(*)::int n from phase2_topic_hidden_archive')).rows[0].n, 3);
+  await db.exec(read('supabase/migrations/20261031_post_topics_phase2_resume.sql'));
+  const as = async (role, sql, args = []) => {
+    await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids[role] ?? '']);
+    await db.exec(`set role ${role === 'anon' ? 'anon' : 'authenticated'}`);
+    try { return await db.query(sql, args); } finally { await db.exec('reset role'); }
+  };
+  let post;
+  await t.test('create with zero/one/multiple Topics, deduplicate IDs, atomic invalid rollback', async () => {
+    for (const topics of [[], [active], [active,active2,active]]) {
+      const result = await as('user','select create_post($1,$2) id',['body',topics]);
+      post = result.rows[0].id;
+      const links = await db.query('select topic_id from post_topics where post_id=$1',[post]);
+      assert.equal(links.rows.length,new Set(topics).size);
+    }
+    const count = (await db.query('select count(*) n from posts')).rows[0].n;
+    await assert.rejects(as('user','select create_post($1,$2)',['bad',[hidden[0]]]));
+    assert.equal((await db.query('select count(*) n from posts')).rows[0].n,count);
+  });
+  await t.test('owner/member/admin associations; other user and direct writes rejected', async () => {
+    await as('member','insert into topics(title,description) values($1,$2) returning id',['member-created','Topic creation remains open']);
+    await assert.rejects(as('other','select set_post_topics($1,$2)',[post,[]]));
+    for (const role of ['user','member','admin']) await as(role,'select set_post_topics($1,$2)',[post,[active]]);
+    await assert.rejects(as('user','update topics set title=$1 where id=$2',['hacked',active]));
+    await assert.rejects(as('user','insert into post_topics(post_id,topic_id) values($1,$2)',[post,active2]));
+    await assert.rejects(as('user','delete from post_topics where post_id=$1',[post]));
+    await assert.rejects(as('member','select update_topic_content($1,$2,$3)',[active,'hacked',null]));
+    await as('user','select update_topic_content($1,$2,$3)',[active,'edited',null]);
+    await as('admin','select update_topic_content($1,$2,$3)',[active,'admin edit',null]);
+    await assert.rejects(as('member','select update_post_with_revision($1,$2)',[post,'hacked']));
+    await assert.rejects(as('member','select soft_delete_post($1)',[post]));
+    await assert.rejects(as('anon','select * from get_topic_view_counts($1)',[[active]]));
+  });
+  await t.test('deleted Topics no longer gate content, child mutations, images, Helpful or metrics', async () => {
+    const value = (await as('user','select get_post_for_display($1) value',[oldPost])).rows[0].value;
+    assert.equal(value.body,'preserved'); assert.equal(value.post_topics.length,0);
+    const comment = (await as('user','select create_comment_with_images($1,$2,$3) id',[oldPost,'comment',[]])).rows[0].id;
+    const reply = (await as('user','select create_reply($1,$2) id',[comment,'reply'])).rows[0].id;
+    await as('user','insert into post_helpful(post_id,user_id) values($1,$2)',[oldPost,ids.user]);
+    await as('user','select record_post_view($1)',[oldPost]);
+    await as('user','select record_post_detail_view($1)',[oldPost]);
+    await as('user','select update_reply_with_revision($1,$2)',[reply,'updated reply']);
+    await as('member','select set_post_hidden($1,$2)',[oldPost,'reason']);
+    await as('member','select clear_post_hidden($1)',[oldPost]);
+    await as('member','select set_comment_hidden($1,$2)',[comment,'reason']);
+    await as('member','select clear_comment_hidden($1)',[comment]);
+    await db.query(`insert into post_images(post_id,storage_path) values($1,'test.webp')`,[oldPost]);
+    await db.query(`insert into comment_images(comment_id,storage_path) values($1,'comment.webp')`,[comment]);
+    assert.equal((await as('user','select * from post_images where post_id=$1',[oldPost])).rows.length,1);
+    assert.equal((await as('user','select * from comment_images where comment_id=$1',[comment])).rows.length,1);
+    assert.equal((await as('user','select * from get_conversation_counts($1)',[[oldPost]])).rows[0].conversation_count,2);
+  });
+  await t.test('no-op/removal/edit/hide do not touch activity; additions and conversation do', async () => {
+    await db.exec(`update topics set last_activity_at='2000-01-01' where deleted_at is null`);
+    await as('user','select set_post_topics($1,$2)',[post,[active]]);
+    assert.equal((await db.query('select last_activity_at::text d from topics where id=$1',[active])).rows[0].d.startsWith('2000-01-01'),true);
+    await as('user','select set_post_topics($1,$2)',[post,[active,active2]]);
+    assert.equal((await db.query('select last_activity_at::text d from topics where id=$1',[active2])).rows[0].d.startsWith('2000-01-01'),false);
+    await db.exec(`update topics set last_activity_at='2000-01-01' where deleted_at is null`);
+    const comment = (await as('user','select create_comment_with_images($1,$2,$3) id',[post,'activity',[]])).rows[0].id;
+    assert.equal((await db.query(`select count(*)::int n from topics where id=any($1) and last_activity_at > '2001-01-01'`,[[active,active2]])).rows[0].n,2);
+    await db.exec(`update topics set last_activity_at='2000-01-01' where deleted_at is null`);
+    await as('user','select create_reply($1,$2)',[comment,'activity']);
+    assert.equal((await db.query(`select count(*)::int n from topics where id=any($1) and last_activity_at > '2001-01-01'`,[[active,active2]])).rows[0].n,2);
+    await db.exec(`update topics set last_activity_at='2000-01-01' where deleted_at is null`);
+    await as('user','select set_post_topics($1,$2)',[post,[]]);
+    await as('user','select update_post_with_revision($1,$2)',[post,'edited']);
+    await as('member','select set_post_hidden($1,$2)',[post,'test']);
+    await as('member','select clear_post_hidden($1)',[post]);
+    assert.equal((await db.query(`select count(*)::int n from topics where deleted_at is null and last_activity_at > '2001-01-01'`)).rows[0].n,0);
+  });
+  await t.test('Topic delete keeps all related data; physical deletion only removes associations', async () => {
+    await as('user','select set_post_topics($1,$2)',[post,[active,active2]]);
+    const count = (await db.query('select count(*)::int n from posts')).rows[0].n;
+    await as('admin','select soft_delete_topic($1)',[active]);
+    assert.equal((await db.query('select count(*)::int n from post_topics where topic_id=$1 and post_id=$2',[active,post])).rows[0].n,1);
+    await as('user','select set_post_topics($1,$2)',[post,[]]);
+    assert.equal((await db.query('select count(*)::int n from post_topics where topic_id=$1 and post_id=$2',[active,post])).rows[0].n,1);
+    assert.equal((await as('user','select get_post_for_display($1) p',[post])).rows[0].p.post_topics.length,0);
+    await db.query('delete from topics where id=$1',[active]);
+    assert.equal((await db.query('select count(*)::int n from posts')).rows[0].n,count);
+    assert.equal((await db.query('select count(*)::int n from post_topics where topic_id=$1',[active])).rows[0].n,0);
+    const stats = (await as('user','select * from get_public_stats()')).rows[0];
+    assert.equal(stats.post_count,count);
+    assert.equal((await db.query(`select count(*)::int n from posts where body ilike '%edited%'`)).rows[0].n,1);
+  });
+});
+
+test('fresh schema executes independently', { skip: !PGlite }, async () => {
+  const db = new PGlite();
+  await db.exec(managed);
+  await db.exec(read('supabase/schema.sql'));
+  await db.close();
+});
+
+test('write pause blocks API-login definer RPCs and direct writes', { skip: !PGlite }, async (t) => {
+  const db = new PGlite(); t.after(() => db.close());
+  const legacy = execFileSync('git', ['show', '9abcb6386497cfacd44555f4291a7e42a871b6e7:supabase/schema.sql'], {encoding:'utf8'});
+  await bootstrap(db, legacy);
+  await db.exec('create table post_topics(post_id uuid, topic_id uuid); create policy "Authenticated users edit topics" on topics for update to authenticated using(true) with check(true);');
+  const topic = (await db.query(`insert into topics(title,author_id) values('pause',$1) returning id`,[ids.user])).rows[0].id;
+  const post = (await db.query(`insert into posts(body,author_id) values('pause',$1) returning id`,[ids.user])).rows[0].id;
+  await db.exec(read('supabase/migrations/20261031_post_topics_phase2_pause.sql'));
+  await db.query(`select set_config('request.jwt.claim.sub', $1, false)`,[ids.member]);
+  await db.exec('set session authorization authenticator; set role authenticated;');
+  await assert.rejects(db.query('select set_post_hidden($1,$2)',[post,'pause test']), error => error.code === '55000');
+  await assert.rejects(db.query('update topics set title=$1 where id=$2',['paused',topic]), error => error.code === '55000');
+});

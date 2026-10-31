@@ -42,3 +42,8 @@ npm run dev
 ## Vercelへのデプロイ
 
 GitリポジトリをVercelに接続し、`NEXT_PUBLIC_SUPABASE_URL` と `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` をEnvironment Variablesへ登録してください。Supabase AuthenticationのSite URLもVercelの公開URLへ変更します。
+
+
+### Post/Topic Phase 2（DB検証済み・アプリ切替中）
+
+多対多対応にはSQLと新アプリの同時切替が必要です。新アプリだけを先行デプロイしないでください。[切替手順](docs/post-topics-phase2-runbook.md)を参照。新規DBはschema.sql、既存DBはPhase 1完了後に専用Phase 2 SQLを使用します。schema.sqlを既存DBへ丸ごと適用しません。

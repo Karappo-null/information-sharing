@@ -1,6 +1,6 @@
 # 現在の詳細設計
 
-最終更新: 2026-10-22
+最終更新: 2026-10-31
 
 ## 情報の扱い
 
@@ -66,7 +66,8 @@
 |---|---|---|
 | `profiles` | `id`, `display_name`, `role`, `created_at` | アプリ用の最低限のユーザー情報 |
 | `topics` | `id`, `title`, `description`, `author_id`, `created_at`, `last_activity_at` | 自由な話題 |
-| `posts` | `id`, `topic_id`（NULL可）, `author_id`, `body`, `created_at`, `updated_at` | 投稿。Topicは任意の分類情報 |
+| `posts` | `id`, `author_id`, `body`, `created_at`, `updated_at` | 投稿。Topicは親ではなく0〜複数の関連情報。旧`topic_id`はPhase 3検証用に凍結して残す |
+| `post_topics` | `post_id`, `topic_id`, `created_at`, `created_by` | 複合主キー。Post/TopicへのFKは関連行のみCASCADE。通常クライアントはSELECTのみ |
 | `comments` | `id`, `post_id`, `author_id`, `body`, `created_at`, `updated_at` | Postへのコメント |
 | `post_images` | `id`, `post_id`, `storage_path`, `created_at` | Storage画像とPostの対応 |
 | `post_helpful` | `id`, `post_id`, `user_id`, `created_at` | Postへの「役に立った」 |
@@ -101,11 +102,11 @@ posts      1 ─ * post_views
 posts      1 ─ * post_detail_views
 ```
 
-- TopicとPostの関連は任意。未分類Postは`posts.topic_id IS NULL`で保持し、既存Postの分類は移行時に変更しない。
-- 通常のTopic・Post削除は論理削除であり、配下データや画像は保持する。DB管理上で物理DELETEを実行した場合には、既存の外部キーの`ON DELETE CASCADE`が働く。
+- PostとTopicは多対多（Post 0..many Topic）。関連は`post_topics`が正。関連0件と、削除済みTopicへの関連だけ残る状態はDBで区別し、通常UIでは両方「関連Topicなし」と表示する。
+- Topic/Postのsoft deleteは本文・関連・画像・履歴を保持する。Topicを物理削除した場合も削除するのは`post_topics`の関連行だけで、Post本体は残す。Postを物理削除した場合の既存CASCADEは維持する。
 - Post編集中に画像だけを削除する場合は、Storageファイルを削除してから画像レコードを削除する。
-- `topics.last_activity_at` はTopic作成時、Topic付きPost新規作成時、Topic内PostへのComment/Reply新規作成時に更新される。未分類Postの作成・Comment/Reply追加ではTopicを更新しない。
-- memberまたはadminがPostの分類を変更した場合、変更先Topicがあれば現在日時で活動更新する。同じ分類への保存、Topic指定の解除、本文編集・削除・非表示では更新しない。変更元Topicの日時は巻き戻さない。
+- Topic activityは関連追加・Comment/Reply作成時にactiveな関連Topicへ更新する。TopicなしPost作成では更新しない。新規Postの関連は作成RPC内で追加する。
+- 関連追加は追加先のactive Topicだけactivityを更新する。解除・同じ関連の再保存・本文編集・削除・hide/unhide・migration/backfillでは更新せず、日時を巻き戻さない。
 
 ## 認証
 
@@ -136,9 +137,9 @@ posts      1 ─ * post_detail_views
 - `profiles.role` は `user`、`member`、または`admin`。
 - 新規登録者の既定値は `user`。
 - `user`は一般ユーザー、`member`は研究メンバー／限定運営、`admin`は管理者。`moderator`などの新しいroleは追加しない。
-- `public.can_moderate()`はmemberまたはadminを判定する。PostのTopic分類変更とPost / Comment / Replyの運営非表示・解除だけに使い、他人の本文編集・削除、Topicの削除・非表示、role変更に流用しない。
+- `public.can_moderate()`はmember/adminを判定し、他人Postの関連整理とPost/Comment/Reply運営非表示・解除に使用する。Topic本文編集・削除、他人本文編集・削除、role変更へ流用しない。
 - memberは本人の本文編集・削除権限を通常userと同様に持つ。他人の本文編集・削除やユーザー管理はできない。Topic作成は従来どおりログイン済み全員が可能。
-- memberは運営非表示のPost・Comment・Replyと画像を確認して解除できる。論理削除済みの確認やrevision閲覧はadminだけに維持する。Topic自体が削除・非表示の場合はmemberから配下データへ到達できない。
+- memberは運営非表示のPost/Comment/Replyと画像を確認・解除できる。削除済み本文・revisionの確認はadminのみ。Topicの削除状態はPostやその会話の可視性に影響しない。
 - `public.is_admin()` が、ログイン中のユーザーが管理者かをDB側で判定する。
 - 画面は管理者にのみTopic削除ボタンを表示する。
 - Post・Comment・Replyでは、本人または管理者に編集・削除操作を表示する。
@@ -151,7 +152,8 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 |---|---|---|---|---|
 | Profile | ログイン済み全員 | 登録トリガー | 許可なし | 許可なし |
 | Topic | ログイン済み全員 | ログイン済み全員 | 作成者本人または管理者 | 管理者 |
-| Post | ログイン済み全員 | ログイン済み全員 | 投稿者本人または管理者 | 投稿者本人または管理者 |
+| Post | 自身の状態に従う・Topic状態とは独立 | ログイン済み全員・作成RPC | 本文は本人/admin用RPC | 本人/admin用soft delete RPC |
+| post_topics | 認証済み・関連Post/TopicのRLSに従う | Post作成RPC/関連編集RPC | 直接UPDATE不可 | 関連編集RPCのみ。本人/member/admin |
 | Comment | ログイン済み全員 | ログイン済み全員 | 投稿者本人または管理者 | 投稿者本人または管理者 |
 | Reply | 親の閲覧条件と削除・非表示状態に従う | ログイン済み全員・利用可能なCommentへのRPCのみ | 本人またはadmin・RPCのみ | 本人またはadminによる論理削除RPCのみ |
 | 画像レコード | ログイン済み全員 | Post投稿者または管理者 | 許可なし | Post投稿者または管理者 |
@@ -164,7 +166,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 | Topic / Post view | 許可なし | DB閲覧記録関数のみ | 許可なし | 許可なし |
 
 - Topic、Post、Commentの作成者IDは、DBトリガーにより更新できない。
-- Postの`topic_id`はmemberまたはadminだけが`set_post_topic()`で変更できる。直接UPDATEポリシーは追加せず、分類変更用RPCとトリガーの両方で制限する。本文編集用RPCは引き続き本人またはadminだけを許可する。Commentの`post_id`は作成後に変更できない。
+- Post作成は`create_post(body, topic_ids[])`、関連編集は`set_post_topics(post_id, topic_ids[])`へ集約する。本人/member/adminが関連編集でき、他人userは不可。Post本体・関連テーブルの直接書き込みは許可しない。旧`topic_id`は凍結。Commentの`post_id`は作成後変更不可。
 - 非表示・解除は専用RPCで行う。`hidden_by`は実行者の`auth.uid()`で設定し、直接APIによるhidden系カラムの更新は許可しない。解除時はhidden系3列をNULLへ戻す。
 
 ### 要確認
@@ -181,7 +183,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 管理者のみ削除できる。
 - 作成者IDは内部情報として保存するが、画面には表示しない。
 - 削除は物理DELETEではなく、`deleted_at`と`deleted_by`を記録する論理削除である。通常ユーザーには表示しない。
-- adminは`hidden_at`、`hidden_by`、`hidden_reason`を使って運営非表示にできる。Topicの削除・非表示は通常の一覧、検索、詳細から除外する。
+- Topicはadminによるsoft deleteのみ。Topic hidden RPCとUIは廃止する。Post/Comment/Replyのhiddenとsoft deleteは別状態として維持する。
 
 ### 表示順
 
@@ -202,7 +204,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 ### 統計
 
 - `/stats`では、ユーザー数、現在利用可能なTopic・Post・Comment数、Helpful数、Topic閲覧回数、Post表示回数、検索回数を表示する。
-- Topic・Post・Comment数は、それぞれ`deleted_at IS NULL`かつ`hidden_at IS NULL`のものだけを数える。PostとCommentは、Topicが設定されている場合はそのTopicも利用可能であることを条件に含める。Commentは親Postも利用可能であることが必要。未分類PostとそのCommentも集計する。
+- 統計のTopic数はdeleted_atがNULLのTopic、Post数は自身が未削除・非表示でないPost、Comment数は自身と親Postが通常利用可能なものを数える。Topic状態や関連件数を条件にせず、関連とのJOINによる重複計上をしない。
 - Helpful、Topic閲覧、Post表示、検索は、保存済みイベントの全期間累計を表示する。後から対象コンテンツが削除・非表示になっても、過去イベントは累計に含める。
 - 統計画面は集計値だけを表示し、個人を特定できる行動履歴や検索語は表示しない。
 
@@ -214,9 +216,9 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - PostgreSQLの`ilike`を使った単純な部分一致検索であり、英字の大文字・小文字を区別しない。
 - 入力後400ms待ってから検索し、空欄では検索しない。
 - Topicは`last_activity_at`、PostとCommentは`created_at`の新しい順で表示する。
-- Comment結果では、所属Topic、親Postの本文の一部、Comment本文、投稿者、投稿日時を表示する。
+- Comment結果では、関連Topicラベル、親Postの本文の一部、Comment本文、投稿者、投稿日時を表示する。
 - Topic結果はTopic詳細へ、Post結果はPost詳細へ、Comment結果はPost詳細のCommentアンカーへ移動する。
-- 未分類PostとそのCommentも検索する。所属Topicは「未分類」と表示し、分類済みと同じPost詳細・Commentリンクを使用する。
+- 関連Topicが0件のPostとそのCommentも検索する。関連Topicラベルを複数表示し、表示可能な関連がなければ「関連Topicなし」とする。Post/Comment恒久リンクは関連変更に影響されない。
 - 検索入力欄は共通コンポーネントを使用する。PCではヘッダーに常設し、スマートフォンではすべてのページの下部に固定表示する。ヘッダーのナビゲーションに「検索」リンクは置かない。
 - `/search` は検索結果を表示する専用ページであり、専用の検索入力欄は置かない。
 - 入力停止後400msで自動検索する。Enterまたは検索キーの操作は必須ではない。
@@ -248,11 +250,11 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - Post作成時とPost編集時に画像を添付できる。
 - Topicは必須ではない。未分類Postも通常のPostとしてHome・Post一覧・検索・Helpful・表示回数・Comment・画像の対象になる。
 - Topicはユーザーが書く本文とは別の分類情報として扱う。Tagも将来は分類情報として扱う方針だが、今回Tagのテーブル・UIは実装しない。
-- memberとadminは有効なPostの「…」メニューから関連Topicを変更でき、Topicを外して未分類に戻すこともできる。削除・非表示のPostは通常の分類変更対象外。
+- 本人/member/adminは有効なPostの「関連トピックを編集」から0〜複数Topicを設定できる。他人の通常userには表示しない。削除・非表示Postは通常の関連編集対象外。
 - Post本文を編集すると、編集前の本文と編集者を`post_revisions`に追加し、`updated_at`を更新する。本文が変わらない保存では履歴と`updated_at`を更新しない。
 - 未編集のPostは`updated_at`が`null`である。
 - ログイン後は、ホーム、Topic一覧、Topic詳細、Post一覧、検索、統計から共通の「投稿する」ボタンで投稿用ボトムシートを開ける。スマホ・タブレットでは下部検索バーの上方右側、PCでは画面下部中央に配置する。Post一覧の末尾には投稿フォームを常設しない。
-- フォームは「関連トピック（任意）」と表示し、未選択で投稿できる。フォームを開くたびに現在利用可能なTopicを取得し、論理削除済み・運営非表示Topicは候補に含めない。Topic詳細から開いた場合はそのTopicを初期選択するが、別のTopicへの変更や選択解除も可能。その他の画面では未選択を初期状態とする。
+- 作成フォームは「関連トピック（任意・複数選択可）」とし、0件でも投稿可能。active Topicを候補にする。Topic詳細からは現在Topicを初期選択し、追加・解除可能。他画面では0件から開始する。
 - ボトムシートでは本文入力、写真選択、選択画像の確認・取り消し、投稿先Topic選択、キャンセル、投稿を行える。投稿成功時には入力を初期化してボトムシートを閉じ、成功メッセージを表示する。現在の画面に留まり、ホーム・一覧・Topic詳細・検索結果・統計の必要な表示を更新する。
 - 削除済みPostは通常画面と検索から除外するが、本文、画像、Helpful、閲覧履歴、編集履歴はDBに保持する。運営非表示Postは通常ユーザーには本文・投稿者・画像を返さず、Topic詳細ではプレースホルダーとして表示する。
 
@@ -261,7 +263,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - 右上のLucide「…」ボタンで共通メニューを開く。外側クリック、Escape、項目選択で閉じられ、キーボードでも項目を選べる。
 - 一般ユーザーが他人のコンテンツを見る場合は「リンクをコピー」。本人には「編集」「リンクをコピー」「削除」を表示する。
 - adminには編集・リンクコピー・運営非表示（または解除）・削除を表示する。Postだけに「トピックを変更」を追加する。
-- memberにはPostの「トピックを変更」とPost / Commentの「運営非表示（または解除）」を追加する。他人の編集・削除は表示せず、本人のコンテンツだけに編集・削除を表示する。
+- Postの「関連トピックを編集」は本人/member/adminに表示する。Post/Commentのhide/unhideはmember/admin。他人の本文編集・削除はadminのみで、本人権限は維持する。
 - 削除済み・非表示済みの編集・分類変更は禁止。adminの非表示解除操作と状態バッジは維持する。一般ユーザー向け非表示プレースホルダーには操作を出さない。
 - リンクコピーはすべてのPostで`/posts/[id]`、Commentで`/posts/[postId]#comment-[commentId]`を使用する。既存のTopic内アンカー要素は引き続き保持する。
 - 投稿画像の削除は「編集」内で行い、保存時に確定する。
@@ -307,7 +309,7 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - Commentの新規入力・編集とReplyの入力・編集は共通ConversationFormを使う。3行のtextareaでEnterは改行、送信/保存ボタンで確定し、Enterショートカットは設けない。composition中のsubmitも抑止する。空欄・送信中の送信を無効化し、連続送信をロックする。失敗時は入力を保持する。新規Commentにはキャンセルボタンを出さず、Comment編集・Replyでは維持する。textareaと継承元のラベルをtext-base/font-normalにして、入力文字を縮小・太字化しない。
 - Post詳細の新規Commentに写真選択・プレビュー・選択取り消しを追加する。本文は従来どおり必須（1〜2,000文字）。画像は最大4枚、image/*で選択し既存prepareImageで30MB以下・ブラウザでデコード可能な画像を長辺1920px以内・WebP品質0.82へ変換する。Reply画像とComment編集時の画像変更は今回対象外。
 - 非公開post-images bucketの「自分のID/comments/UUID.webp」へ最適化後の画像のみアップロードする。create_comment_with_images RPCが認証・親Post/Topicの有効状態・4枚上限・Storage所有者を検証し、Commentと画像レコードを同一トランザクションで作成する。画像情報失敗時には本文・activity更新もロールバックする。
-- comment_imagesの直接書き込みをブラウザroleへ許可しない。RLSとStorage SELECT policyで、有効なComment/Post/Topicに限定する（既存のmember非表示確認・admin削除済み確認は維持）。通常ユーザーの非表示プレースホルダーに画像を出さない。論理削除/非表示では画像・対応レコードを保持する。
+- comment_imagesの直接書き込みは不可。RLSとStorage SELECTはComment/Post自身の状態だけを判定し、Topic状態には依存しない。非表示プレースホルダーに画像を出さず、soft delete/hideでは画像も保持する。
 - Post詳細でComment ID一覧に対して画像メタデータを一括取得し、既存の画像ダウンロード・ライトボックスを使う。一覧/検索へComment画像は追加しない。送信成功後はフォームを初期化し詳細/会話数を再取得する。送信前のアップロード失敗では今回のファイルだけ削除を試みるが、RPC送信後の失敗ではコミット済みの可能性があるためファイルを削除せず保持する。未参照ファイルが残る場合があり、自動完全削除は今回実装しない。
 - 既存環境にはsupabase/migrations/20261022_comment_images.sqlを手動適用する。既存の画像bucket・Post画像処理・Comment/Reply本文編集権限・Helpful・閲覧計測は変更しない。
 - 通常Comment/Replyは白背景・薄いborder・角丸・paddingで統一する。Replyのインデントは固定1段で小さく保つ。削除/運営非表示の既存グレー表示・状態バッジ・プレースホルダーは維持する。
@@ -335,7 +337,7 @@ Post（会話の起点）
 - ブラウザからrepliesへ直接INSERT/UPDATE/DELETEする権限・RLS policyは与えない。書き込みは認証と対象権限を検証する限定RPCだけ。作者・親Commentはトリガーでも変更禁止。作成者ID、削除者ID、非表示操作のIDと日時はDB側で設定する。
 - 本文編集はReply行をロックし、変更前本文のreply_revisions追加とbody/updated_at更新を同一関数内で行う。同文保存・削除・hide/unhideでは編集日時とrevisionを追加しない。
 - reply_revisionsの直接INSERT/UPDATE/DELETEは一般ユーザーに許可せず、SELECTはadminのみ。履歴本文を通常UIには表示しない。
-- 新規Replyは利用可能な親Comment/Postにだけ作成可能。親Commentの非表示中は既存Replyを表示するが、新規返信・本文編集は停止する。親の削除やPost/Topicの非表示等でも通常の書き込みは停止する。
+- 新規Replyは利用可能な親Comment/Postに作成可能。hidden Comment配下の既存Replyは表示するが、新規返信・本文編集は停止する。親Comment/Postの削除・Post非表示では通常書き込みを停止し、Topic状態は影響しない。
 - 削除/非表示は本文を上書きせず保持する。Reply削除では一般user/memberにプレースホルダーを出さない。adminは削除済み表示と元本文を確認できる。非表示Replyは一般userには本文・作者を隠したプレースホルダー、member/adminには元本文と状態・解除操作を表示する。
 - 親Commentの論理削除では配下Replyの状態を一括変更せず、取得時にツリーごと除外する。adminだけは元のツリーを確認できる。親Commentの運営非表示では通常Replyを残す。
 - 親子の物理削除時のFK CASCADEは管理上の完全削除に備えて残す。通常操作は論理削除なので、Replyとrevisionは保持される。
@@ -346,7 +348,7 @@ Post（会話の起点）
 - `get_conversation_counts(uuid[])`でPost ID一覧に対してまとめて集計し、Home・Post一覧・Topic詳細・検索のPostカードとPost詳細へ表示する。
 - `get_post_replies_for_display(uuid)`で1Post分を一括取得する。RLSでは非表示元本文を一般userへ公開せず、専用RPCがhidden Replyを安全なプレースホルダー用データに変換する。親CommentがhiddenでもReplyを返せるよう、親の閲覧可否判定は本文を返さないDB helperで行う。
 - Reply追加後はReply一覧と現在のPost詳細・会話数を再取得し、ページ全体の再読み込みはしない。
-- Topic付きPostへのReply INSERTだけTopicのlast_activity_atを更新する。Reply編集・論理削除・hide/unhideは更新しない。
+- Reply INSERTは親Postに関連するすべてのactive Topicのactivityを更新する。Reply編集・削除・hide/unhideは更新しない。
 - Post詳細openの独立計測は2026-10-20に別途追加した（閲覧・表示回数の節を参照）。一覧のPostカードは会話本文なし、Post詳細はComment/Replyの閲覧・投稿を担う。Searchの独立したComment結果の本文抜粋は維持する。
 - 既存環境には`supabase/migrations/20261019_add_comment_replies.sql`を手動適用する。リポジトリのschema/SQL作成を実DB適用済みとは扱わない。
 - 閲覧指標表示・会話数の新仕様には、Replyと詳細閲覧テーブルの移行後、`supabase/migrations/20261020_post_metrics_and_conversation_ui.sql`を手動適用する。追加するのは集計関数とその権限制御で、生ログのRLSを緩和しない。
@@ -355,11 +357,11 @@ Post（会話の起点）
 
 ### 実装済み
 
-- Topic、Post、Comment、Replyには論理削除用の`deleted_at`、`deleted_by`と、運営非表示用の`hidden_at`、`hidden_by`、`hidden_reason`を保持する。
+- Topic/Post/Comment/Replyはdeleted_at/deleted_byを保持する。Post/Comment/Replyはhidden_at/hidden_by/hidden_reasonも利用する。Topicの旧hidden列は互換用にNULL固定し、旧値は移行時の非公開退避テーブルに保持する。
 - 通常の削除操作は、既存の削除権限を維持したまま論理削除用RPCを呼ぶ。本文を空文字へ変更せず、関連する画像、Helpful、編集履歴、閲覧履歴も残す。
-- Topicの運営非表示・解除はadminだけが実行できる。Post / Comment / Replyではmemberとadminが実行できる。Topicは詳細の「運営管理」欄、Post・Comment・Replyは各カードの「…」メニューから操作する。削除・非表示だけでは`last_activity_at`を更新しない。
+- Topic hidden機能は廃止。既存hidden Topic 3件は元情報と関連Post状態を退避し、hidden日時/操作者を使ってsoft deleteへ変換する。Post/Comment/Reply hide/unhideはmember/adminが「…」メニューから行う。
 - 通常ユーザーのRLSは有効なTopic/Post/Comment/Replyだけを直接取得できる。Post詳細では専用RPCが、非表示Post/Comment/Replyを本文・投稿者・画像なしのプレースホルダー用データに変換して返す。Topic内のPost一覧では会話本文を表示しない。
-- Post詳細と一覧からの編集開始時には認証必須の`get_post_for_display()`で1件を取得する。Topic未設定を許可しつつ、削除や親Topicの利用可否を判定する。一般userには非表示Post / Commentをプレースホルダーとして返し、元本文・投稿者・画像は返さない。memberとadminには運営確認用の元データを返すが、削除済みデータはadminだけに返す。
+- Post詳細・編集開始は認証必須のget_post_for_display()で取得する。Post自身の削除/非表示だけを判定し、関連Topic状態に依存しない。userにはhidden本文・投稿者・画像を返さず、member/adminは運営確認可能。削除済みはadminだけ。
 - adminはRLS上、削除済み・非表示済みの元データとrevisionを確認できる。
 
 ### 制約
@@ -465,3 +467,12 @@ Post（会話の起点）
 - 新規登録を停止する具体的な時期と、招待制などへ変更するか
 - パスワード再設定、アカウント削除、プロフィール編集
 - 将来追加する機能の優先順位
+
+
+## Post/Topic多対多の切替状態（2026-10-31）
+
+Phase 1は実DBで229関連のコピーと整合性検証が完了。Phase 2本番DBはユーザー提供の適用後検証でPost252件・関連231件、旧列との不足/余分・重複・orphanなしを確認。新アプリ配信と実操作確認待ちで、書き込み停止中。本節は多対多仕様を示す。切替順・検証・復旧は[切替手順](./post-topics-phase2-runbook.md)を参照。
+
+Topic本文の直接UPDATEはテーブル・カラムGRANTと広いpolicyの両方を撤去し、本人/admin用RPCに限定する。Topic新規作成は従来どおりログイン済み全員。関連編集はPost行ロック、Topic検証、差分DELETE/INSERTを同一トランザクションで行う。削除済みTopicとの既存関連は通常の再保存で消さない。
+
+通常の閲覧範囲はログイン済み利用者に共通公開。個別ユーザー/クラス/グループACLは導入しない。

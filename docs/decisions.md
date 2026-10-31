@@ -543,3 +543,25 @@ ChatGPTで設計を確定した際は、少なくとも次の情報を追加す�
 - 理由
 - 関連する仕様または画面
 - 実装済みか、未実装か
+
+
+## 2026-10-31: PostとTopicを多対多へ切替（Phase 2準備）
+
+決定:
+- Post 0..many Topic。post_topicsを正とし、TopicをPostの親ではなく関連情報として扱う。Topicなしも正常。
+- 作成時の複数選択に加え、本人は自分の関連を、member/adminは全Postの関連を編集可能。本文所有権と分類権限を分離する。
+- Topicはsoft deleteのみ。既存hidden 3件は元データを退避してsoft deleteへ変換。削除Topicの関連は保持するが、通常UIのラベルはactive Topicのみ。
+- Topic状態はPost本体や会話の可視性へ継承しない。Topic物理削除で消すのは関連行のみ。
+- 関連編集はRPCへ集約し、行ロック・active Topic検証・差分更新を原子的に行う。削除Topicとの既存関連は再保存時にも保持する。
+- activityは新規関連先と、新規Comment/Replyのactive関連Topicすべてで更新。解除・再保存・編集・削除・hide/unhide・backfillは更新しない。
+- 一般コンテンツはログイン利用者へ共通公開。クラス等のACL、Tag、AI分類は今回実装しない。
+- Importanceは将来member/adminのみ変更可能、userは変更不可。今回は列・RPC・UIを実装しない。
+- Phase 1 shadow→停止中の最終同期→Phase 2切替→Phase 3検証→Phase 4旧列撤去。双方向同期は作らない。旧CASCADE FKはPhase 2で撤去しPost消失を防ぐ。
+
+理由:
+- 一つの情報を複数の話題から探せるようにし、分類整理で本文・共有URL・利用履歴を失わないため。
+- Topic削除をPost削除と切り離し、データ保持と復元可能性を維持するため。
+- 所有者による分類修正と限定運営を可能にし、一般userによる自己優先度操作は許可しないため。
+- 実DBにあったTopicの広いUPDATE policyを解消し、UIとDBの権限を一致させるため。
+
+本決定は過去の「PostはTopic最大1件」「作成後の分類変更は運営のみ」「Topic削除/非表示がPostへ継承」「Topic hidden継続」を更新する。過去の決定・historyは経緯として保持する。2026-11-01に本番DBの適用後検証結果を受領。アプリ配信・実操作確認は継続中。

@@ -127,7 +127,8 @@ test("Repeated submit is locked, and a saved Reply is not retried on reload fail
 const migration = fs.readFileSync(new URL("../supabase/migrations/20261019_add_comment_replies.sql", import.meta.url), "utf8").replace(/\r/g, "");
 const schema = fs.readFileSync(new URL("../supabase/schema.sql", import.meta.url), "utf8").replace(/\r/g, "");
 function definition(text, name) {
-  const start = text.indexOf(`create or replace function public.${name}(`);
+  text += "\n" + fs.readFileSync(new URL("../supabase/migrations/20261031_post_topics_phase2.sql", import.meta.url), "utf8").replace(/\r/g, "");
+  const start = text.lastIndexOf(`create or replace function public.${name}(`);
   assert(start >= 0, name);
   return text.slice(start, text.indexOf("$$;", text.indexOf("as $$", start)) + 3);
 }
@@ -164,12 +165,11 @@ test("SQL separates body/delete ownership from moderation; edits preserve OLD bo
   assert(!migration.includes("delete from public.replies"));
 });
 
-test("SQL counts active children under hidden Comment, excludes deleted parent trees", () => {
+test("Conversation counts exclude hidden Comment trees while display preserves their Replies", () => {
   const count = definition(migration, "get_conversation_counts");
   const [comments, replies] = count.split("union all");
   assert(comments.includes("c.deleted_at is null and c.hidden_at is null"));
-  assert(replies.includes("c.deleted_at is null and r.deleted_at is null and r.hidden_at is null"));
-  assert(!replies.includes("c.hidden_at is null"));
+  assert(replies.includes("c.deleted_at is null and c.hidden_at is null and r.deleted_at is null and r.hidden_at is null"));
   const display = definition(migration, "get_post_replies_for_display");
   assert(display.includes("else null end"));
   assert(display.includes("public.is_admin() or r.deleted_at is null"));
@@ -195,7 +195,7 @@ test("Topic Post cards omit conversations; Post detail keeps hidden Comment's Re
     React, useRouter: () => ({}), usePostViewObserver: () => null,
     postLink: (post) => `/posts/${post.id}`, formatContentDate: () => "日時",
     Link: ({ children }) => children, LinkedText: ({ text }) => text,
-    EyeOff: () => null, ContentStatusBadge: () => null, PostMenu: () => null, CommentMenu: () => null,
+    EyeOff: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, PostMenu: () => null, CommentMenu: () => null,
     HelpfulButton: () => null, ViewCount: () => null, PostEngagement: () => "会話数8", ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => "会話数8",
     ReplyThread: ({ comment }) => `返信領域-${comment.id}`,
   };

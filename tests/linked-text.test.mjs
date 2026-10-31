@@ -63,13 +63,13 @@ const context = {
   useRef: () => ({ current: null }), useState: () => [false, () => {}], useEffect() {},
   usePostViewObserver: () => null, postLink: (post) => `/posts/${post.id}`, commentLink: (comment) => `/posts/${comment.post_id}#comment-${comment.id}`,
   Link: ({ href, children }) => React.createElement("a", { href }, children),
-  PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null,
+  PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null, TopicLabels: () => null,
   PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
   HelpfulButton: () => null, ViewCount: () => null, formatDate: () => "日時", formatContentDate: () => "日時",
 };
 const body = "日本語 " + "A".repeat(150) + "\nhttps://example.com/" + "a".repeat(200);
 const comment = { id: "comment", post_id: "post", body, author_id: "other", created_at: "2026-10-17" };
-const post = { id: "post", body, topic_id: null, created_at: "2026-10-17", comments: [comment], post_images: [] };
+const post = { id: "post", body, post_topics: [], created_at: "2026-10-17", comments: [comment], post_images: [] };
 
 test("All Post/Comment surfaces use links without nested anchors and retain clamp", () => {
   for (const name of ["HomePostSummary", "SearchPosts", "SearchComments", "PostCard"]) {

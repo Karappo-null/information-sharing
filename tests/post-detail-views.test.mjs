@@ -85,7 +85,7 @@ test("Home/Posts/Topic/search Post cards omit Comment bodies; detail preserves c
     usePostViewObserver: () => null, postLink: (post) => `/posts/${post.id}`,
     Link: ({ children }) => children, LinkedText: ({ text }) => text, ReplyThread: () => null,
     SectionTitle: () => null, TopicCard: () => null, Empty: () => null,
-    PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null,
+    PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null, TopicLabels: () => null,
     PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => "会話数", HelpfulButton: () => null, ViewCount: () => null,
     formatDate: () => "日時", formatContentDate: () => "日時",
   };
@@ -124,8 +124,9 @@ test("Detail events are separate, private and RPC-only, without changing impress
   assert(migration.includes("grant execute on function public.record_post_detail_view(uuid) to authenticated"));
   assert(!migration.includes("alter table public.post_views"));
   assert(!migration.includes("insert into public.post_views"));
-  const definition = (text) => text.slice(text.indexOf("create or replace function public.record_post_detail_view("), text.indexOf("revoke all on function public.record_post_detail_view("));
-  assert.equal(definition(migration), definition(schema));
+  const latest = fs.readFileSync(new URL("../supabase/migrations/20261031_post_topics_phase2.sql", import.meta.url), "utf8").replace(/\r/g, "");
+  const functionOnly = text => text.slice(text.indexOf("create or replace function public.record_post_detail_view("), text.indexOf("$;", text.indexOf("create or replace function public.record_post_detail_view(")) + 3);
+  assert.equal(functionOnly(latest), functionOnly(schema));
 });
 
 test("SQL assigns actual viewer/time, deduplicates under lock, allows own and all normal roles", () => {

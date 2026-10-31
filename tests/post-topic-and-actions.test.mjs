@@ -33,6 +33,36 @@ function actions(name, content, role = "user", owner = false, parentInactive = f
 }
 const content = { id: "content", author_id: "author", topic_id: "topic", post_id: "post" };
 
+test("Multiple Topic labels filter deleted links and stop the parent card click", () => {
+  const Labels = getFunction("TopicLabels", { React, Link: ({ href, children, className }) => React.createElement("a", { href, className }, children) });
+  const links = [
+    { topic_id: "a", topics: { id: "a", title: "A" } },
+    { topic_id: "b", topics: { id: "b", title: "B" } },
+    { topic_id: "deleted", topics: { id: "deleted", title: "PRIVATE", deleted_at: "2026-10-31" } },
+    { topic_id: "filtered", topics: null },
+  ];
+  const html = renderToStaticMarkup(React.createElement(Labels, { links }));
+  assert(html.includes('href="/topics/a"') && html.includes('href="/topics/b"'));
+  assert(!html.includes("PRIVATE"));
+  assert(renderToStaticMarkup(React.createElement(Labels, { links: links.slice(2) })).includes("関連Topicなし"));
+  let stopped = false;
+  Labels({ links }).props.children[0].props.onClick({ stopPropagation() { stopped = true; } });
+  assert(stopped);
+  assert(html.includes("flex-wrap") && html.includes("overflow-wrap:anywhere"));
+});
+
+test("Shared Topic selector supports zero, multiple, and removing the initial Topic", () => {
+  const Selector = getFunction("TopicSelector", { React });
+  let changed;
+  const props = { topics: [{ id: "a", title: "A" }, { id: "b", title: "B" }], selected: ["a"], disabled: false, onChange: (value) => { changed = Array.from(value); } };
+  const tree = Selector(props);
+  const labels = tree.props.children[1].props.children[0];
+  labels[1].props.children[0].props.onChange({ target: { checked: true } });
+  assert.deepEqual(changed, ["a", "b"]);
+  labels[0].props.children[0].props.onChange({ target: { checked: false } });
+  assert.deepEqual(changed, []);
+});
+
 test("Operation errors retain the DB code and message, not sensitive details", () => {
   const message = getFunction("operationErrorMessage", {});
   assert.equal(message("失敗", { code: "42501", message: "permission denied", details: "private row", hint: "internal" }), "失敗（42501: permission denied）");
@@ -60,7 +90,7 @@ test("Member moderation failures surface RPC errors and always release busy stat
   }
   const notices = [], busyStates = [];
   await getFunction("savePostTopic", {
-    canModerate: true, busy: false, changingTopicPost: { id: "post" }, changingTopicId: "",
+    canModerate: true, busy: false, changingTopicPost: { id: "post" }, changingTopicIds: [], currentUser: { id: "viewer" },
     supabase: { rpc: async () => ({ error: { code: "42501", message: "permission denied" } }) },
     setBusy: (value) => busyStates.push(value), setNotice: (value) => notices.push(value),
     operationErrorMessage: getFunction("operationErrorMessage", {}),
@@ -100,8 +130,8 @@ test("Moderation uses the same RPC payload for member/admin, user cannot execute
 
 test("Post menus distinguish other users, owners and admins", () => {
   assert.deepEqual(actions("PostMenu", content).map((x) => x.label), ["リンクをコピー"]);
-  assert.deepEqual(actions("PostMenu", content, "user", true).map((x) => x.label), ["編集", "リンクをコピー", "削除"]);
-  assert.deepEqual(actions("PostMenu", content, "admin").map((x) => x.label), ["編集", "トピックを変更", "リンクをコピー", "運営非表示にする", "削除"]);
+  assert.deepEqual(actions("PostMenu", content, "user", true).map((x) => x.label), ["編集", "関連トピックを編集", "リンクをコピー", "削除"]);
+  assert.deepEqual(actions("PostMenu", content, "admin").map((x) => x.label), ["編集", "関連トピックを編集", "リンクをコピー", "運営非表示にする", "削除"]);
 });
 
 test("Comment menus reuse permissions without Topic changes", () => {
@@ -129,8 +159,8 @@ test("Canonical links are stable when Topic changes or is unset", () => {
 });
 
 test("Member menus add classification and moderation, never others' editing or deletion", () => {
-  assert.deepEqual(actions("PostMenu", content, "member").map((x) => x.label), ["トピックを変更", "リンクをコピー", "運営非表示にする"]);
-  assert.deepEqual(actions("PostMenu", content, "member", true).map((x) => x.label), ["編集", "トピックを変更", "リンクをコピー", "運営非表示にする", "削除"]);
+  assert.deepEqual(actions("PostMenu", content, "member").map((x) => x.label), ["関連トピックを編集", "リンクをコピー", "運営非表示にする"]);
+  assert.deepEqual(actions("PostMenu", content, "member", true).map((x) => x.label), ["編集", "関連トピックを編集", "リンクをコピー", "運営非表示にする", "削除"]);
   assert.deepEqual(actions("CommentMenu", content, "member").map((x) => x.label), ["リンクをコピー", "運営非表示にする"]);
   assert.deepEqual(actions("CommentMenu", content, "member", true).map((x) => x.label), ["編集", "リンクをコピー", "運営非表示にする", "削除"]);
   for (const name of ["PostMenu", "CommentMenu"]) {
@@ -144,20 +174,21 @@ test("Optional Topic creation preserves image upload and refresh on every page",
     for (const topicId of ["", "topic"]) {
       const inserts = [], calls = [];
       const context = {
-        page, currentUser: { id: "author" }, busy: false, composerTopicId: topicId, composerTopics: [{ id: "topic" }],
+        page, currentUser: { id: "author" }, busy: false, composerTopicIds: topicId ? [topicId] : [], composerTopics: [{ id: "topic" }],
         selectedImages: [{ file: {} }], bucket: "post-images",
         supabase: {
+          rpc: async (name, values) => { inserts.push({ table: name, values }); return { data: "new", error: null }; },
           from: (table) => ({ insert: (values) => { inserts.push({ table, values }); return table === "posts" ? { select: () => ({ single: async () => ({ data: { id: "new" }, error: null }) }) } : Promise.resolve({ error: null }); } }),
           storage: { from: () => ({ upload: async (_path, _file, options) => { assert.equal(options.contentType, "image/webp"); calls.push("upload"); return { error: null }; } }) },
         },
         FormData: class { get() { return " 本文 "; } }, crypto: { randomUUID: () => "image" },
         setBusy() {}, setNotice: (value) => calls.push(value), clearSelectedImages() {},
-        setPostComposerOpen: (value) => { assert.equal(value, false); calls.push("close"); }, setComposerTopicId() {},
+        setPostComposerOpen: (value) => { assert.equal(value, false); calls.push("close"); }, setComposerTopicIds() {},
         refreshCurrentPage: async () => calls.push("refresh"),
       };
       await getFunction("createPost", context)({ preventDefault() {}, currentTarget: { reset() {} } });
-      assert.equal(inserts[0].values.topic_id, topicId || null);
-      assert.equal(inserts[0].values.body, "本文");
+      assert.deepEqual(Array.from(inserts[0].values.p_topic_ids), topicId ? [topicId] : []);
+      assert.equal(inserts[0].values.p_body, "本文");
       assert.equal(inserts[1].table, "post_images");
       assert(calls.includes("upload") && calls.includes("close") && calls.includes("refresh") && calls.includes("投稿しました。"));
     }
@@ -168,10 +199,10 @@ test("Topic initial selection is limited to active Topic detail", async () => {
   for (const page of ["home", "topics", "posts", "topic", "post", "search", "stats"]) {
     const state = {}, filters = [];
     const query = { select() { return this; }, is(key, value) { filters.push([key, value]); return this; }, order: async () => ({ data: [], error: null }) };
-    const context = { page, activeTopic: { id: "topic" }, busy: false, supabase: { from: () => query }, setComposerTopics() {}, setComposerTopicId: (value) => state.id = value, setComposerTopicsError() {}, setComposerTopicsLoading() {}, setPostComposerOpen() {} };
+    const context = { page, activeTopic: { id: "topic" }, busy: false, supabase: { from: () => query }, setComposerTopics() {}, setComposerTopicIds: (value) => state.id = value, setComposerTopicsError() {}, setComposerTopicsLoading() {}, setPostComposerOpen() {} };
     await getFunction("openPostComposer", context)();
-    assert.equal(state.id, page === "topic" ? "topic" : "");
-    assert.deepEqual(filters, [["deleted_at", null], ["hidden_at", null]]);
+    assert.deepEqual(Array.from(state.id), page === "topic" ? ["topic"] : []);
+    assert.deepEqual(filters, [["deleted_at", null]]);
   }
 });
 
@@ -179,18 +210,18 @@ test("Classification save requires member/admin and permits clearing the Topic",
   for (const role of ["user", "member", "admin"]) {
     const allowed = role !== "user";
     const calls = [];
-    const context = { canModerate: allowed, busy: false, changingTopicPost: { id: "post" }, changingTopicId: "", supabase: { rpc: async (name, values) => { calls.push({ name, values }); return { error: null }; } }, setBusy() {}, setChangingTopicPost() {}, refreshCurrentPage: async () => {}, setNotice() {} };
+    const context = { currentUser: { id: "viewer" }, canModerate: allowed, busy: false, changingTopicPost: { id: "post" }, changingTopicIds: [], currentUser: { id: "viewer" }, supabase: { rpc: async (name, values) => { calls.push({ name, values }); return { error: null }; } }, setBusy() {}, setChangingTopicPost() {}, refreshCurrentPage: async () => {}, setNotice() {} };
     await getFunction("savePostTopic", context)({ preventDefault() {} });
     assert.equal(calls.length, allowed ? 1 : 0);
-    if (allowed) { assert.equal(calls[0].name, "set_post_topic"); assert.equal(calls[0].values.p_post_id, "post"); assert.equal(calls[0].values.p_topic_id, null); }
+    if (allowed) { assert.equal(calls[0].name, "set_post_topics"); assert.equal(calls[0].values.p_post_id, "post"); assert.deepEqual(Array.from(calls[0].values.p_topic_ids), []); }
   }
 });
 
 test("Optional composer can submit when no Topics exist", () => {
-  const context = { React, useRef: () => ({ current: null }), useState: () => [null, () => {}], useEffect() {}, X: () => null, Plus: () => null, ImagePlus: () => null, MAX_IMAGE_COUNT: 4 };
+  const context = { React, useRef: () => ({ current: null }), useState: () => [null, () => {}], useEffect() {}, X: () => null, Plus: () => null, ImagePlus: () => null, MAX_IMAGE_COUNT: 4, TopicSelector: getFunction("TopicSelector", { React }) };
   const Composer = getFunction("PostComposer", context);
-  const html = renderToStaticMarkup(React.createElement(Composer, { topics: [], topicId: "", onTopicChange() {}, topicsLoading: false, topicsError: null, close() {}, submit() {}, busy: false, imageInputRef: { current: null }, selectedImages: [], addSelectedImages() {}, removeSelectedImage() {} }));
-  assert(html.includes("関連トピック（任意）"));
+  const html = renderToStaticMarkup(React.createElement(Composer, { topics: [], topicIds: [], onTopicChange() {}, topicsLoading: false, topicsError: null, close() {}, submit() {}, busy: false, imageInputRef: { current: null }, selectedImages: [], addSelectedImages() {}, removeSelectedImage() {} }));
+  assert(html.includes("関連トピック（任意・複数選択可）"));
   assert(html.includes("トピックがなくても投稿できます。"));
   assert(!html.includes('disabled=""'));
 });
@@ -199,18 +230,18 @@ test("Latest migration definitions match the final schema", () => {
   const schema = fs.readFileSync(path.join(root, "supabase/schema.sql"), "utf8");
   const optional = fs.readFileSync(path.join(root, "supabase/migrations/20261014_optional_post_topic.sql"), "utf8");
   const member = fs.readFileSync(path.join(root, "supabase/migrations/20261014_member_moderation_and_post_detail.sql"), "utf8");
-  const migration = optional + "\n" + member;
+  const migration = optional + "\n" + member + "\n" + fs.readFileSync(new URL("../supabase/migrations/20261031_post_topics_phase2.sql", import.meta.url), "utf8").replace(/\r/g, "");
   const definition = (text, name) => {
     text = text.replace(/\r/g, "");
     const start = text.lastIndexOf("create or replace function public." + name + "("); assert(start >= 0);
     const bodyStart = text.indexOf("as $$", start);
     return text.slice(start, text.indexOf("$$;", bodyStart + 5) + 3);
   };
-  for (const name of ["prevent_post_relationship_change", "set_post_topic", "get_post_for_display", "get_topic_posts_for_display", "record_post_view", "touch_topic_activity_from_post", "get_public_stats", "can_moderate", "set_post_hidden", "clear_post_hidden", "set_comment_hidden", "clear_comment_hidden"]) {
+  for (const name of ["prevent_post_relationship_change", "set_post_topics", "get_post_for_display", "get_topic_posts_for_display", "record_post_view", "touch_topic_activity_from_link", "get_public_stats", "can_moderate", "set_post_hidden", "clear_post_hidden", "set_comment_hidden", "clear_comment_hidden"]) {
     assert.equal(definition(migration, name), definition(schema, name));
   }
   // Body/owner and Topic administration permissions deliberately retain is_admin.
-  for (const name of ["update_post_with_revision", "update_comment_with_revision", "soft_delete_post", "soft_delete_comment", "soft_delete_topic", "set_topic_hidden", "clear_topic_hidden"]) {
+  for (const name of ["update_post_with_revision", "update_comment_with_revision", "soft_delete_post", "soft_delete_comment", "soft_delete_topic"]) {
     assert(!definition(schema, name).includes("can_moderate"));
     assert(definition(schema, name).includes("is_admin"));
   }
@@ -236,7 +267,7 @@ test("Topic Post cards navigate without intercepting controls, detail cards stay
     React, useRouter: () => ({ push: (href) => calls.push(href) }), usePostViewObserver: () => null,
     shouldNavigatePostCard: getFunction("shouldNavigatePostCard", { Element: FakeElement }),
     postLink: getFunction("postLink", {}), window: { getSelection: () => ({ toString: () => "" }) },
-    ContentStatusBadge: () => null, PostMenu: () => null, CommentMenu: () => null,
+    ContentStatusBadge: () => null, TopicLabels: () => null, PostMenu: () => null, CommentMenu: () => null,
     PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
     Link: () => null, LinkedText: ({ text }) => text, HelpfulButton: () => null, ViewCount: () => null, formatContentDate: () => "",
   };
@@ -252,7 +283,7 @@ test("Hidden content renders a placeholder for user, original content for member
   const context = {
     React, useRouter: () => ({}), usePostViewObserver: () => null,
     postLink: getFunction("postLink", {}),
-    EyeOff: () => null, ContentStatusBadge: () => null, PostMenu: () => null, CommentMenu: () => null,
+    EyeOff: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, PostMenu: () => null, CommentMenu: () => null,
     PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
     Link: () => null, LinkedText: ({ text }) => text, HelpfulButton: () => null, ViewCount: () => null, formatContentDate: () => "",
   };

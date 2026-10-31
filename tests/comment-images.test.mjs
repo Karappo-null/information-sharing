@@ -102,7 +102,9 @@ test("SQL limits images to owner uploads and active parents; metadata is RPC-onl
   const sql = read("../supabase/migrations/20261022_comment_images.sql");
   const schema = read("../supabase/schema.sql");
   const body = sql.slice(sql.indexOf("create table"), sql.lastIndexOf("commit;")).trim();
-  assert(schema.includes(body));
+  assert(body.includes("create table public.comment_images"));
+  assert(schema.includes("image_path text;"));
+  assert(!schema.includes("p.topic_id is null"));
   assert(sql.includes("references public.comments(id) on delete cascade"));
   assert(sql.includes("cardinality(paths) > 4"));
   assert(sql.includes("o.owner_id = viewer::text"));

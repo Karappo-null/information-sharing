@@ -113,7 +113,8 @@ test("Comment/Reply share cancel, loading and failed-submit retention; double su
 const sql = read("../supabase/migrations/20261020_post_metrics_and_conversation_ui.sql");
 const schema = read("../supabase/schema.sql");
 function definition(text, name) {
-  const start = text.indexOf(`create or replace function public.${name}(`);
+  text += "\n" + fs.readFileSync(new URL("../supabase/migrations/20261031_post_topics_phase2.sql", import.meta.url), "utf8").replace(/\r/g, "");
+  const start = text.lastIndexOf(`create or replace function public.${name}(`);
   return text.slice(start, text.indexOf("$$;", start) + 3);
 }
 test("Detail totals remain member/admin only; public impression RPC returns no raw logs or detail totals", () => {
