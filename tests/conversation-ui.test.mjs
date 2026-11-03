@@ -47,7 +47,7 @@ test("User requests impression totals only; member requests internal totals, bot
   for (const canModerate of [false, true]) {
     const calls = [];
     const attach = get("attachConversationCounts", { canModerate, setNotice: () => assert.fail("unexpected error"),
-      supabase: { rpc: async (name, args) => {
+      supabase: { from: () => ({ select: () => ({ in: async () => ({ data: [], error: null }) }) }), rpc: async (name, args) => {
         calls.push(name); assert.equal(JSON.stringify(args.p_post_ids), '["one","two"]');
         if (name !== "get_conversation_counts") assert.equal(name, canModerate ? "get_post_internal_view_counts" : "get_post_view_counts");
         return { data: name === "get_conversation_counts" ? [{ post_id: "one", conversation_count: 8 }] : canModerate ? [{ post_id: "one", impression_count: 124, detail_view_count: 31 }] : [{ post_id: "one", view_count: 124 }], error: null };

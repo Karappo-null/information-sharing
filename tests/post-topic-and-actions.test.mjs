@@ -153,8 +153,8 @@ test("Moderation uses the same RPC payload for member/admin, user cannot execute
 
 test("Post menus distinguish other users, owners and admins", () => {
   assert.deepEqual(actions("PostMenu", content).map((x) => x.label), ["リンクをコピー"]);
-  assert.deepEqual(actions("PostMenu", content, "user", true).map((x) => x.label), ["編集", "関連トピックを編集", "リンクをコピー", "削除"]);
-  assert.deepEqual(actions("PostMenu", content, "admin").map((x) => x.label), ["編集", "関連トピックを編集", "リンクをコピー", "運営非表示にする", "削除"]);
+  assert.deepEqual(actions("PostMenu", content, "user", true).map((x) => x.label), ["編集", "関連トピックを編集", "関連タグを編集", "リンクをコピー", "削除"]);
+  assert.deepEqual(actions("PostMenu", content, "admin").map((x) => x.label), ["編集", "関連トピックを編集", "関連タグを編集", "リンクをコピー", "運営非表示にする", "削除"]);
 });
 
 test("Comment menus reuse permissions without Topic changes", () => {
@@ -183,8 +183,8 @@ test("Canonical links are stable with zero, one or multiple related Topics", () 
 });
 
 test("Member menus add classification and moderation, never others' editing or deletion", () => {
-  assert.deepEqual(actions("PostMenu", content, "member").map((x) => x.label), ["関連トピックを編集", "リンクをコピー", "運営非表示にする"]);
-  assert.deepEqual(actions("PostMenu", content, "member", true).map((x) => x.label), ["編集", "関連トピックを編集", "リンクをコピー", "運営非表示にする", "削除"]);
+  assert.deepEqual(actions("PostMenu", content, "member").map((x) => x.label), ["関連トピックを編集", "関連タグを編集", "リンクをコピー", "運営非表示にする"]);
+  assert.deepEqual(actions("PostMenu", content, "member", true).map((x) => x.label), ["編集", "関連トピックを編集", "関連タグを編集", "リンクをコピー", "運営非表示にする", "削除"]);
   assert.deepEqual(actions("CommentMenu", content, "member").map((x) => x.label), ["リンクをコピー", "運営非表示にする"]);
   assert.deepEqual(actions("CommentMenu", content, "member", true).map((x) => x.label), ["編集", "リンクをコピー", "運営非表示にする", "削除"]);
   for (const name of ["PostMenu", "CommentMenu"]) {
@@ -199,7 +199,7 @@ test("Optional Topic creation preserves image upload and refresh on every page",
       const inserts = [], calls = [];
       const context = {
         page, currentUser: { id: "author" }, busy: false, composerTopicIds: topicId ? [topicId] : [], composerTopics: [{ id: "topic" }],
-        selectedImages: [{ file: {} }], bucket: "post-images",
+        composerTagIds: [], MAX_POST_TAGS: 3, selectedImages: [{ file: {} }], bucket: "post-images",
         supabase: {
           rpc: async (name, values) => { assert.equal(name, "create_post"); assert.deepEqual(Object.keys(values).sort(), ["p_body", "p_topic_ids"]); inserts.push({ table: name, values }); return { data: "new", error: null }; },
           from: (table) => { assert.equal(table, "post_images"); return { insert: (values) => { inserts.push({ table, values }); return Promise.resolve({ error: null }); } }; },
@@ -223,7 +223,7 @@ test("Topic initial selection is limited to active Topic detail", async () => {
   for (const page of ["home", "topics", "posts", "topic", "post", "search", "stats"]) {
     const state = {}, filters = [];
     const query = { select() { return this; }, is(key, value) { filters.push([key, value]); return this; }, order: async () => ({ data: [], error: null }) };
-    const context = { page, activeTopic: { id: "topic" }, busy: false, supabase: { from: () => query }, setComposerTopics() {}, setComposerTopicIds: (value) => state.id = value, setComposerTopicsError() {}, setComposerTopicsLoading() {}, setPostComposerOpen() {} };
+    const context = { page, activeTopic: { id: "topic" }, busy: false, supabase: { from: () => query }, setComposerTopics() {}, setComposerTagIds() {}, setComposerTopicIds: (value) => state.id = value, setComposerTopicsError() {}, setComposerTopicsLoading() {}, setPostComposerOpen() {} };
     await getFunction("openPostComposer", context)();
     assert.deepEqual(Array.from(state.id), page === "topic" ? ["topic"] : []);
     assert.deepEqual(filters, [["deleted_at", null]]);
@@ -292,7 +292,7 @@ test("Topic Post cards navigate without intercepting controls, detail cards stay
     React, useRouter: () => ({ push: (href) => calls.push(href) }), usePostViewObserver: () => null,
     shouldNavigatePostCard: getFunction("shouldNavigatePostCard", { Element: FakeElement }),
     postLink: getFunction("postLink", {}), window: { getSelection: () => ({ toString: () => "" }) },
-    ContentStatusBadge: () => null, TopicLabels: () => null, PostMenu: () => null, CommentMenu: () => null,
+    ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null, PostMenu: () => null, CommentMenu: () => null,
     PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
     Link: () => null, LinkedText: ({ text }) => text, HelpfulButton: () => null, ViewCount: () => null, formatContentDate: () => "",
   };
@@ -308,7 +308,7 @@ test("Hidden content renders a placeholder for user, original content for member
   const context = {
     React, useRouter: () => ({}), usePostViewObserver: () => null,
     postLink: getFunction("postLink", {}),
-    EyeOff: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, PostMenu: () => null, CommentMenu: () => null,
+    EyeOff: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null, PostMenu: () => null, CommentMenu: () => null,
     PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
     Link: () => null, LinkedText: ({ text }) => text, HelpfulButton: () => null, ViewCount: () => null, formatContentDate: () => "",
   };

@@ -247,3 +247,73 @@ test('write pause blocks API-login definer RPCs and direct writes', { skip: !PGl
   await assert.rejects(db.query('select set_post_hidden($1,$2)',[post,'pause test']), error => error.code === '55000');
   await assert.rejects(db.query('update topics set title=$1 where id=$2',['paused',topic]), error => error.code === '55000');
 });
+
+test('Post tags enforce roles, retirement and atomic creation', { skip: !PGlite }, async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await bootstrap(db, read('supabase/schema.sql').split('\n-- Post tags\n')[0]);
+  await db.exec(read('supabase/migrations/20261104_add_post_tags.sql'));
+
+  async function as(role, sql, params = []) {
+    await db.query("select set_config('request.jwt.claim.sub', $1, false)", [ids[role] ?? '']);
+    await db.exec(role === 'anon' ? 'set role anon' : 'set role authenticated');
+    try { return await db.query(sql, params); }
+    finally { await db.exec('reset role'); }
+  }
+
+  const create = 'select create_post_with_tags($1, $2, $3) as id';
+  const edit = 'select set_post_tags($1, $2)';
+  const count = async (id) => (await db.query('select count(*)::int as n from post_tags where post_id = $1', [id])).rows[0].n;
+  await assert.rejects(as('user', "insert into tags(name) values('denied')"), /row-level security/);
+  await assert.rejects(as('member', "insert into tags(name) values('denied')"), /row-level security/);
+  const tagIds = (await as('admin', "insert into tags(name) values ('One'), ('Two'), ('Three'), ('Four') returning id")).rows.map(({id}) => id);
+  await assert.rejects(as('admin', "insert into tags(name) values('oNe')"), { code: '23505' });
+  await assert.rejects(as('anon', create, ['anonymous', [], []]), /permission denied/);
+
+  const topicId = (await db.query("insert into topics(title, author_id) values('tag test', $1) returning id", [ids.user])).rows[0].id;
+  for (let n = 0; n <= 3; n++) {
+    const { id } = (await as('user', create, ['tagged ' + n, [topicId], tagIds.slice(0,n)])).rows[0];
+    assert.equal(await count(id), n);
+  }
+  await assert.rejects(as('user', create, ['rollback me', [topicId], tagIds]), { code: '23514' });
+  assert.equal((await db.query("select id from posts where body = 'rollback me'")).rows.length, 0);
+
+  const { id } = (await as('user', create, ['editor test', [], [tagIds[0], tagIds[0]]])).rows[0];
+  assert.equal(await count(id), 1);
+  await assert.rejects(as('other', edit, [id, []]), /not authorized/);
+  await assert.rejects(as('user', 'delete from post_tags where post_id = $1', [id]), /permission denied/);
+  await as('member', edit, [id, tagIds.slice(0,3)]);
+  await assert.rejects(as('admin', edit, [id, tagIds]), { code: '23514' });
+  assert.equal(await count(id), 3);
+  await assert.rejects(db.query('insert into post_tags(post_id, tag_id, slot) values ($1, $2, 4)', [id, tagIds[3]]), { code: '23514' });
+  await assert.rejects(db.query('insert into post_tags(post_id, tag_id, slot) values ($1, $2, 3)', [id, tagIds[3]]), { code: '23505' });
+
+  const deniedUpdate = await as('member', 'update tags set is_active = false where id = $1 returning id', [tagIds[0]]);
+  assert.equal(deniedUpdate.rows.length, 0);
+  await as('admin', 'update tags set is_active = false where id = $1', [tagIds[0]]);
+  assert.equal(await count(id), 3);
+  await as('user', edit, [id, [tagIds[0]]]);
+  await as('user', edit, [id, []]);
+  await assert.rejects(as('member', edit, [id, [tagIds[0]]]), /利用できません/);
+  await as('admin', edit, [id, [tagIds[3]]]);
+  await db.query('delete from posts where id = $1', [id]);
+  assert.equal(await count(id), 0);
+  assert.equal((await db.query('select id from tags')).rows.length, 4);
+  const existing = (await as('user', create, ['upgrade test', [], tagIds.slice(1, 3)])).rows[0].id;
+  await db.exec(read('supabase/migrations/20261104_tag_catalog_and_five_slots.sql'));
+  assert.equal(await count(existing), 2);
+  const more = (await as('admin', "insert into tags(name, description) values ('Five', '説明'), ('Six', null), ('Seven', null) returning id")).rows.map(({id}) => id);
+  const activeTags = [...tagIds.slice(1), ...more];
+  const five = (await as('user', create, ['five tags', [], activeTags.slice(0, 5)])).rows[0].id;
+  assert.equal(await count(five), 5);
+  await assert.rejects(as('user', create, ['six tags', [], activeTags]), { code: '23514' });
+  await as('member', edit, [existing, activeTags.slice(0, 5)]);
+  await assert.rejects(as('admin', edit, [existing, activeTags]), { code: '23514' });
+  await assert.rejects(as('anon', 'select * from get_tag_post_counts()'), /permission denied/);
+  const getCount = async (role) => Number((await as(role, 'select post_count from get_tag_post_counts() where tag_id = $1', [more[0]])).rows[0].post_count);
+  assert.equal(await getCount('user'), 2);
+  await as('admin', 'select soft_delete_post($1)', [five]);
+  assert.equal(await getCount('user'), 1);
+  assert.equal(await getCount('admin'), 2);
+  assert.equal(await count(five), 5);
+});

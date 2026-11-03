@@ -195,7 +195,7 @@ test("Topic Post cards omit conversations; Post detail keeps hidden Comment's Re
     React, useRouter: () => ({}), usePostViewObserver: () => null,
     postLink: (post) => `/posts/${post.id}`, formatContentDate: () => "日時",
     Link: ({ children }) => children, LinkedText: ({ text }) => text,
-    EyeOff: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, PostMenu: () => null, CommentMenu: () => null,
+    EyeOff: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null, PostMenu: () => null, CommentMenu: () => null,
     HelpfulButton: () => null, ViewCount: () => null, PostEngagement: () => "会話数8", ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => "会話数8",
     ReplyThread: ({ comment }) => `返信領域-${comment.id}`,
   };
@@ -221,7 +221,7 @@ test("Topic Post cards omit conversations; Post detail keeps hidden Comment's Re
 test("Conversation counts are fetched once for all Post IDs, not per card", async () => {
   let called = 0;
   const attach = getFunction("attachConversationCounts", {
-    supabase: { rpc: async (name, args) => {
+    supabase: { from: () => ({ select: () => ({ in: async () => ({ data: [], error: null }) }) }), rpc: async (name, args) => {
       called++;
       if (name === "get_post_view_counts") return { data: [], error: null };
       assert.equal(name, "get_conversation_counts");

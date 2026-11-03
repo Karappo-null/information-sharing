@@ -85,12 +85,13 @@ test("Home/Posts/Topic/search Post cards omit Comment bodies; detail preserves c
     usePostViewObserver: () => null, postLink: (post) => `/posts/${post.id}`,
     Link: ({ children }) => children, LinkedText: ({ text }) => text, ReplyThread: () => null,
     SectionTitle: () => null, TopicCard: () => null, Empty: () => null,
-    PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null, TopicLabels: () => null,
+    PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null,
     PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => "会話数", HelpfulButton: () => null, ViewCount: () => null,
     formatDate: () => "日時", formatContentDate: () => "日時",
   };
   context.HomePostSummary = getFunction("HomePostSummary", context);
-  for (const name of ["Home", "PostList", "SearchPosts"]) {
+  context.PostGrid = getFunction("PostGrid", context);
+  for (const name of ["Home", "PostList", "PostGrid", "SearchPosts"]) {
     const Component = getFunction(name, context);
     const html = renderToStaticMarkup(React.createElement(Component, { topics: [], posts: [post], controls: {}, onPostVisible() {} }));
     assert(html.includes("投稿本文"));
