@@ -1,4 +1,6 @@
--- Read-only. Run after the migration commits, before reopening general writes.
+-- Historical cutover-only verification: Phase 2 and general write resume are complete.
+-- Do NOT use the legacy comparison as an ongoing invariant after new association edits.
+-- Read-only. Originally run after migration, before reopening general writes.
 -- Expected: missing/extra/orphan=0; archive=3; active old FK/RPC=0;
 -- direct writes=false; authenticated RPC=true; anonymous RPC=false.
 begin isolation level repeatable read read only;

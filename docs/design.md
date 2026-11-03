@@ -66,7 +66,7 @@
 |---|---|---|
 | `profiles` | `id`, `display_name`, `role`, `created_at` | アプリ用の最低限のユーザー情報 |
 | `topics` | `id`, `title`, `description`, `author_id`, `created_at`, `last_activity_at` | 自由な話題 |
-| `posts` | `id`, `author_id`, `body`, `created_at`, `updated_at` | 投稿。Topicは親ではなく0〜複数の関連情報。旧`topic_id`はPhase 3検証用に凍結して残す |
+| `posts` | `id`, `author_id`, `body`, `created_at`, `updated_at` | 投稿。Topicは親ではなく0〜3件のの分類・文脈情報。旧`topic_id`は移行確認用legacy columnで、互換用途も含め新規処理では使用しない |
 | `post_topics` | `post_id`, `topic_id`, `created_at`, `created_by` | 複合主キー。Post/TopicへのFKは関連行のみCASCADE。通常クライアントはSELECTのみ |
 | `comments` | `id`, `post_id`, `author_id`, `body`, `created_at`, `updated_at` | Postへのコメント |
 | `post_images` | `id`, `post_id`, `storage_path`, `created_at` | Storage画像とPostの対応 |
@@ -94,7 +94,7 @@ auth.users 1 ─ 1 profiles
 profiles   1 ─ * topics
 profiles   1 ─ * posts
 profiles   1 ─ * comments
-topics     1 ─ * posts
+posts      1 ─ * post_topics * ─ 1 topics
 posts      1 ─ * comments
 posts      1 ─ * post_images
 topics     1 ─ * topic_views
@@ -102,7 +102,7 @@ posts      1 ─ * post_views
 posts      1 ─ * post_detail_views
 ```
 
-- PostとTopicは多対多（Post 0..many Topic）。関連は`post_topics`が正。関連0件と、削除済みTopicへの関連だけ残る状態はDBで区別し、通常UIでは両方「関連Topicなし」と表示する。
+- PostとTopicは多対多（Post 0..3 Topic）。関連は`post_topics`が正。関連0件と、削除済みTopicへの関連だけ残る状態はDBで区別し、通常UIでは両方「関連Topicなし」と表示する。
 - Topic/Postのsoft deleteは本文・関連・画像・履歴を保持する。Topicを物理削除した場合も削除するのは`post_topics`の関連行だけで、Post本体は残す。Postを物理削除した場合の既存CASCADEは維持する。
 - Post編集中に画像だけを削除する場合は、Storageファイルを削除してから画像レコードを削除する。
 - Topic activityは関連追加・Comment/Reply作成時にactiveな関連Topicへ更新する。TopicなしPost作成では更新しない。新規Postの関連は作成RPC内で追加する。
@@ -250,11 +250,11 @@ RLSは、許可のないデータ操作をDB側で拒否する仕組み。
 - Post作成時とPost編集時に画像を添付できる。
 - Topicは必須ではない。未分類Postも通常のPostとしてHome・Post一覧・検索・Helpful・表示回数・Comment・画像の対象になる。
 - Topicはユーザーが書く本文とは別の分類情報として扱う。Tagも将来は分類情報として扱う方針だが、今回Tagのテーブル・UIは実装しない。
-- 本人/member/adminは有効なPostの「関連トピックを編集」から0〜複数Topicを設定できる。他人の通常userには表示しない。削除・非表示Postは通常の関連編集対象外。
+- 本人/member/adminは有効なPostの「関連トピックを編集」から0〜3件のTopicを設定できる。他人の通常userには表示しない。削除・非表示Postは通常の関連編集対象外。
 - Post本文を編集すると、編集前の本文と編集者を`post_revisions`に追加し、`updated_at`を更新する。本文が変わらない保存では履歴と`updated_at`を更新しない。
 - 未編集のPostは`updated_at`が`null`である。
 - ログイン後は、ホーム、Topic一覧、Topic詳細、Post一覧、検索、統計から共通の「投稿する」ボタンで投稿用ボトムシートを開ける。スマホ・タブレットでは下部検索バーの上方右側、PCでは画面下部中央に配置する。Post一覧の末尾には投稿フォームを常設しない。
-- 作成フォームは「関連トピック（任意・複数選択可）」とし、0件でも投稿可能。active Topicを候補にする。Topic詳細からは現在Topicを初期選択し、追加・解除可能。他画面では0件から開始する。
+- 作成フォームは「関連トピック（任意・最大3件）」とし、0件でも投稿可能。active Topicを候補にする。Topic詳細からは現在Topicを初期選択し、追加・解除可能。他画面では0件から開始する。
 - ボトムシートでは本文入力、写真選択、選択画像の確認・取り消し、投稿先Topic選択、キャンセル、投稿を行える。投稿成功時には入力を初期化してボトムシートを閉じ、成功メッセージを表示する。現在の画面に留まり、ホーム・一覧・Topic詳細・検索結果・統計の必要な表示を更新する。
 - 削除済みPostは通常画面と検索から除外するが、本文、画像、Helpful、閲覧履歴、編集履歴はDBに保持する。運営非表示Postは通常ユーザーには本文・投稿者・画像を返さず、Topic詳細ではプレースホルダーとして表示する。
 
@@ -357,7 +357,7 @@ Post（会話の起点）
 
 ### 実装済み
 
-- Topic/Post/Comment/Replyはdeleted_at/deleted_byを保持する。Post/Comment/Replyはhidden_at/hidden_by/hidden_reasonも利用する。Topicの旧hidden列は互換用にNULL固定し、旧値は移行時の非公開退避テーブルに保持する。
+- Topic/Post/Comment/Replyはdeleted_at/deleted_byを保持する。Post/Comment/Replyはhidden_at/hidden_by/hidden_reasonも利用する。Topicの旧hidden列は廃止済みの旧列としてNULL固定し、旧値は移行時の非公開退避テーブルに保持する。
 - 通常の削除操作は、既存の削除権限を維持したまま論理削除用RPCを呼ぶ。本文を空文字へ変更せず、関連する画像、Helpful、編集履歴、閲覧履歴も残す。
 - Topic hidden機能は廃止。既存hidden Topic 3件は元情報と関連Post状態を退避し、hidden日時/操作者を使ってsoft deleteへ変換する。Post/Comment/Reply hide/unhideはmember/adminが「…」メニューから行う。
 - 通常ユーザーのRLSは有効なTopic/Post/Comment/Replyだけを直接取得できる。Post詳細では専用RPCが、非表示Post/Comment/Replyを本文・投稿者・画像なしのプレースホルダー用データに変換して返す。Topic内のPost一覧では会話本文を表示しない。
@@ -469,10 +469,22 @@ Post（会話の起点）
 - 将来追加する機能の優先順位
 
 
-## Post/Topic多対多の切替状態（2026-10-31）
+## Post/Topic多対多の正式状態（2026-11-01）
 
-Phase 1は実DBで229関連のコピーと整合性検証が完了。Phase 2本番DBはユーザー提供の適用後検証でPost252件・関連231件、旧列との不足/余分・重複・orphanなしを確認。新アプリ配信と実操作確認待ちで、書き込み停止中。本節は多対多仕様を示す。切替順・検証・復旧は[切替手順](./post-topics-phase2-runbook.md)を参照。
+Phase 2のDB・アプリ切替、user/member/adminの動作確認が完了し、一般書き込みを再開済み。切替直後はPost252件・関連231件、旧列との不足/余分・重複・orphanなしを確認した。この件数は切替時の記録であり、新方式で関連を変更した後に旧列との一致を要求しない。[完了済み切替手順](./post-topics-phase2-runbook.md)は経緯として保持し、再実行しない。
+
+`post_topics`だけがPost ↔ Topic関係の正データ。`posts.topic_id`は互換用でも正データでもなく、移行確認用に一時保持するlegacy column。新規アプリ/RPC/RLS/query/activity triggerは参照・更新禁止。既存の凍結triggerによるOLD/NEW比較は誤更新を拒否するためだけに残し、旧indexも撤去まで保持する。列削除は新方式の運用確認後の別作業とし、[旧列依存の棚卸し](./post-topics-legacy-audit.md)に従う。
 
 Topic本文の直接UPDATEはテーブル・カラムGRANTと広いpolicyの両方を撤去し、本人/admin用RPCに限定する。Topic新規作成は従来どおりログイン済み全員。関連編集はPost行ロック、Topic検証、差分DELETE/INSERTを同一トランザクションで行う。削除済みTopicとの既存関連は通常の再保存で消さない。
 
 通常の閲覧範囲はログイン済み利用者に共通公開。個別ユーザー/クラス/グループACLは導入しない。
+
+## 関連Topic上限（0〜3件）
+
+- PostはTopicなしでも投稿・表示可能。関連Topicは保存後の総数が最大3件。重複UUIDは1件として扱い、NULL要素/存在しないTopic/削除Topicの新規指定は拒否する。
+- 削除済みTopicとの既存関連は保持するため、選択したactive Topicのユニーク件数＋保持中の削除済み関連件数で判定する。user/member/adminの経路すべてに同じ制限を適用する。
+- 作成RPCは関連編集RPCの共通検証を通す。編集RPCはPostをFOR UPDATEでロックし、既存/選択Topicを順序付きでロックしてから最終件数を確認する。削除・追加の前に上限を判定し、失敗時は本文/関連/activityを確定しない。
+- post_topicsのINSERT/キー変更triggerでも親Postロックと件数検証を行う。通常クライアントの直接書き込み不可は維持し、trustedな直接INSERTでも4件目を拒否する。
+- 作成/編集は同じ選択UIで「現在 2 / 3」等を表示。3件時は未選択チェックボックスを無効化し、解除すると再選択可能。Topic詳細の初期選択も1件として数える。
+- 編集用get_post_topic_edit_state()は本人/member/adminだけにactive Topic IDと保持中の件数を返す。通常userへ削除TopicのID/本文は返さない。保持件数もUIの上限へ算入する。
+- 上限導入SQLは既存4件以上を検出すると対象Post ID/件数を出して全体中断し、自動解除しない。実DB確認結果ではdc95882a-fc43-44bf-8183-bc1ec328eeaeが33件。現在は実装準備済み・上限SQLは本番未適用。対象の整理後に適用する。

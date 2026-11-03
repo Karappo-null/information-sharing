@@ -1,6 +1,6 @@
 # Shareboard 概要
 
-最終更新: 2026-10-19
+最終更新: 2026-11-01
 
 ## この文書の読み方
 
@@ -14,7 +14,7 @@
 
 ## 解決したい問題
 
-Postを中心に情報を共有し、0〜複数のTopic（関連する話題）で整理する。TopicはPostの親や閲覧境界ではない。
+Postを中心に情報を共有し、0〜3件ののTopic（関連する話題）で整理する。TopicはPostの親や閲覧境界ではない。
 
 Topicの具体的な用途や、既存のどの手段を置き換えるかは未確認。
 
@@ -27,7 +27,7 @@ Topicの具体的な用途や、既存のどの手段を置き換えるかは未
 ```text
 ログインユーザー
   └─ Post（本文・画像）
-       ├─ Topics[]（0〜複数の関連する話題。post_topicsで関連）
+       ├─ Topics[]（0〜3件のの関連する話題。post_topicsで関連）
        └─ Comment（Postへのコメント）
             └─ Reply（Commentへの返信。ここまでの3階層）
 ```
@@ -38,9 +38,9 @@ Topicの具体的な用途や、既存のどの手段を置き換えるかは未
 
 - メールアドレスとパスワードによる登録・ログイン
 - 表示名の登録と表示
-- Topicの作成・編集・管理者による削除
+- Topicの作成・作成者本人/adminによる本文編集・adminによるsoft delete（Topic hiddenは廃止）
 - Postの作成・編集・削除
-- Topicを0〜複数選択する投稿と、本人／member／adminによる関連Topic編集
+- Topicを0〜3件の選択する投稿と、本人／member／adminによる関連Topic編集
 - 分類に依存しないPost詳細・Commentの恒久リンク
 - Post・Commentの低頻度操作をまとめた「…」メニュー
 - Postへの画像添付
@@ -55,9 +55,9 @@ Topicの具体的な用途や、既存のどの手段を置き換えるかは未
 - Supabase Auth: アカウント登録・ログイン
 - Supabase Postgres: Topicなどのデータ保存
 - Supabase Storage: 投稿画像の保存
-- Vercel: READMEでは公開先として想定されている
+- Vercel: GitHubのmainへのpushでアプリをデプロイ
 
-Vercelへ実際にデプロイ済みかは、リポジトリからは確認できない。
+2026-11-01にcommit `17e272a`のVercelデプロイ成功を確認済み。
 
 ## 開発方針
 
@@ -68,4 +68,10 @@ Vercelへ実際にデプロイ済みかは、リポジトリからは確認で�
 Codexは、コードや文書から確認できない設計意図を推測しない。仕様が不足する場合は、実装前に不足点と選択肢を示し、決定を待つ。
 
 
-多対多対応はPhase 2切替中。本番DBは適用後の整合性・権限検証済みで、新アプリ配信と実操作確認待ち。書き込み停止を維持している。Topicはsoft deleteのみとし、削除しても関連Post本体は表示できる。
+Phase 2はDB・アプリ切替とuser/member/adminによる動作確認が完了し、一般書き込みを再開済み。Post ↔ Topicは0〜3件のの関連であり、Topicは親ではなく分類・文脈情報。activeなTopicだけを表示し、0件なら「関連Topicなし」。すべての関連Topicが削除済みでもPost本体は残る。
+
+関連Topicは本人/member/adminが編集でき、他人userは不可。Topic本文の編集権限（作成者本人/admin）とは別の権限である。activityは新規関連追加先と、Comment/Reply作成時の全active関連Topicを更新し、解除・再保存・編集・削除・hide/unhideでは更新しない。
+
+`posts.topic_id`は移行確認用legacy columnで、互換用途・正データとして使用しない。新規処理での参照・更新は禁止し、運用確認後の別作業で撤去する。
+
+最大3件の上限は追加実装済み・本番未適用。既存33関連Postを自動変更せず、ユーザーが整理した後に上限SQLと新UIを反映する。

@@ -1,6 +1,8 @@
 # Post / Topic多対多: Phase 2切替手順
 
-作成日: 2026-10-31。更新日: 2026-11-01。本番DBの適用後検証結果を受領済み。新アプリ配信と実操作確認が残っており、書き込み停止中。
+作成日: 2026-10-31。更新日: 2026-11-01。Phase 2・新アプリ配信・ユーザーによる実操作確認・一般書き込み再開は完了済み。
+
+**以下は切替時の記録です。通常運用中に停止SQL・本体SQL・旧列との一致検証を再実行しないでください。** 現在の仕様と将来の撤去対象は[旧列依存の棚卸し](./post-topics-legacy-audit.md)を参照してください。
 
 ## 現在と切替後
 
@@ -100,6 +102,6 @@ DB停止中は一般アカウントの書き込みテストも拒否される。
 
 `node --test tests/*.test.mjs`でUI/既存機能の回帰テスト。DBテストは外部の一時フォルダーへインストールした`@electric-sql/pglite`をPGLITE_MODULEで指定して実行する。アプリ依存関係へ追加しない。
 
-DBテストは旧schemaの固定commitを基に、実DBで確認した広いTopic UPDATE権限とPhase 1状態を再現してからSQLを実行する。これはSupabase本番API/Storage/実機の完全な代替ではない。実DBへのPhase 2適用はまだ行っていない。
+DBテストは旧schemaの固定commitを基に、実DBで確認した広いTopic UPDATE権限とPhase 1状態を再現してからSQLを実行する。これはSupabase本番API/Storage/実機の完全な代替ではない。本番のPhase 2適用・実操作確認・一般書き込み再開はユーザー報告で確認済み。
 
 buildはTurbopackのCSS子プロセス起動エラーを回避するため、Next.jsが正式サポートするWebpackをpackage.jsonで指定する。通常の`npm run build`で本番ビルドを確認する。

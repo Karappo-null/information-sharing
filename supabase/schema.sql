@@ -24,7 +24,7 @@ create table public.topics (
 );
 create table public.posts (
   id uuid primary key default gen_random_uuid(),
-  topic_id uuid, -- retired compatibility column; never read/written by the application
+  topic_id uuid, -- legacy migration evidence only; NOT compatibility/canonical data; do not use in new processing
   author_id uuid not null default auth.uid() references public.profiles(id),
   body text not null check (char_length(body) between 1 and 5000),
   created_at timestamptz not null default now(),
@@ -37,6 +37,9 @@ create table public.posts (
   check ((deleted_at is null) = (deleted_by is null)),
   check ((hidden_at is null) = (hidden_by is null))
 );
+
+comment on column public.posts.topic_id is
+  'Legacy migration evidence only. post_topics is canonical. No new reads or writes; retained temporarily until a separate removal task.';
 
 create table public.post_topics (
   post_id uuid not null references public.posts(id) on delete cascade,
@@ -150,6 +153,8 @@ begin
   return new;
 end;
 $$;
+-- The OLD/NEW legacy comparison below only rejects mutations; it never resolves
+-- associations. Remove that comparison together with the legacy column in Phase 4.
 create or replace function public.prevent_post_relationship_change()
 returns trigger language plpgsql set search_path = public as $$
 begin
@@ -426,6 +431,7 @@ create policy "Users read images of active posts and admins read all images" on 
 create policy "Users upload their own post images" on storage.objects for insert to authenticated with check (bucket_id = 'post-images' and (storage.foldername(name))[1] = (select auth.uid()::text) and storage.extension(name) = 'webp');
 create policy "Owners and admins delete post images" on storage.objects for delete to authenticated using (bucket_id = 'post-images' and exists (select 1 from public.post_images image join public.posts post on post.id = image.post_id where image.storage_path = name and post.deleted_at is null and post.hidden_at is null and (owner_id = (select auth.uid()::text) or public.is_admin())));
 
+-- Legacy index retained with the audit column; no current query depends on it.
 create index posts_topic_created_at_idx on public.posts (topic_id, created_at);
 create index topics_last_activity_at_idx on public.topics (last_activity_at desc);
 create index comments_post_created_at_idx on public.comments (post_id, created_at);
@@ -805,7 +811,7 @@ grant execute on function public.create_comment_with_images(uuid, text, text[]) 
 -- Post/Topic many-to-many RPCs and activity.
 create or replace function public.set_post_topics(p_post_id uuid, p_topic_ids uuid[])
 returns void language plpgsql security definer set search_path = public as $$
-declare previous public.posts%rowtype; ids uuid[];
+declare previous public.posts%rowtype; ids uuid[]; retained_count bigint;
 begin
   if auth.uid() is null then raise exception 'not authorized'; end if;
   select * into previous from public.posts where id = p_post_id for update;
@@ -814,11 +820,20 @@ begin
     or not (previous.author_id = auth.uid() or public.can_moderate()) then raise exception 'not authorized'; end if;
   ids := array(select distinct x from unnest(coalesce(p_topic_ids, '{}'::uuid[])) x order by x);
   if array_position(ids, null) is not null then raise exception 'invalid topic'; end if;
-  -- Lock selected Topics in a consistent order so deletion cannot race validation.
-  perform 1 from public.topics where id = any(ids) order by id for share;
+  -- Lock selected and existing Topics before evaluating the final retained set.
+  -- FOR UPDATE avoids share-to-update lock upgrades in the activity trigger.
+  perform 1 from public.topics t where t.id = any(ids) or exists (
+    select 1 from public.post_topics pt where pt.post_id = p_post_id and pt.topic_id = t.id
+  ) order by t.id for update;
   if exists (select 1 from unnest(ids) x where not exists (
     select 1 from public.topics t where t.id = x and t.deleted_at is null
   )) then raise exception 'topic not available'; end if;
+  select count(*) into retained_count from public.post_topics pt
+    join public.topics t on t.id = pt.topic_id
+    where pt.post_id = p_post_id and t.deleted_at is not null;
+  if cardinality(ids) + retained_count > 3 then
+    raise exception using errcode = '23514', message = '関連トピックは最大3件まで設定できます';
+  end if;
   delete from public.post_topics pt using public.topics t
     where pt.post_id = p_post_id and t.id = pt.topic_id and t.deleted_at is null
       and not (pt.topic_id = any(ids));
@@ -833,11 +848,57 @@ declare new_id uuid;
 begin
   if auth.uid() is null then raise exception 'not authorized'; end if;
   if p_body is null or char_length(trim(p_body)) not between 1 and 5000 then raise exception 'invalid body'; end if;
+  -- Shared RPC deduplicates Topics and rejects a final total above three.
   insert into public.posts(author_id, body) values(auth.uid(), trim(p_body)) returning id into new_id;
   perform public.set_post_topics(new_id, p_topic_ids);
   return new_id;
 end;
 $$;
+
+-- Owner/moderator-only editor state: deleted links consume capacity, but their
+-- Topic IDs/titles are not exposed to ordinary users by this RPC.
+create or replace function public.get_post_topic_edit_state(p_post_id uuid)
+returns table(topic_ids uuid[], retained_topic_count bigint)
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or not exists (
+    select 1 from public.posts p where p.id = p_post_id
+      and p.deleted_at is null and p.hidden_at is null
+      and (p.author_id = auth.uid() or public.can_moderate())
+  ) then raise exception 'not authorized'; end if;
+  return query select
+    coalesce(array_agg(pt.topic_id order by pt.topic_id) filter (where t.deleted_at is null), '{}'::uuid[]),
+    count(*) filter (where t.deleted_at is not null)
+    from public.post_topics pt join public.topics t on t.id = pt.topic_id
+    where pt.post_id = p_post_id;
+end;
+$$;
+
+-- Defense in depth for direct trusted writes as well as RPCs. The parent lock
+-- serializes concurrent association inserts for the same Post.
+create or replace function public.enforce_post_topic_limit()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'UPDATE' then
+    if new.post_id is distinct from old.post_id or new.topic_id is distinct from old.topic_id then
+      raise exception 'association keys cannot be changed; remove and add through set_post_topics';
+    end if;
+    return new;
+  end if;
+  perform 1 from public.posts where id = new.post_id for update;
+  if not found then raise exception 'post not available'; end if;
+  if not exists (select 1 from public.post_topics where post_id = new.post_id and topic_id = new.topic_id)
+    and (select count(*) from public.post_topics where post_id = new.post_id) >= 3 then
+    raise exception using errcode = '23514', message = '関連トピックは最大3件まで設定できます';
+  end if;
+  return new;
+end;
+$$;
+create trigger post_topics_limit before insert or update of post_id, topic_id on public.post_topics
+  for each row execute function public.enforce_post_topic_limit();
+revoke all on function public.enforce_post_topic_limit() from public, anon, authenticated;
+revoke all on function public.get_post_topic_edit_state(uuid) from public, anon, authenticated;
+grant execute on function public.get_post_topic_edit_state(uuid) to authenticated;
 create or replace function public.touch_topic_activity_from_link()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin

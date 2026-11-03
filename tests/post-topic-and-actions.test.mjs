@@ -19,7 +19,7 @@ function visit(node) {
 visit(ast);
 function getFunction(name, context) {
   const code = ts.transpileModule(functions[name], { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
-  return vm.runInNewContext(code + "\n" + name, context);
+  return vm.runInNewContext(code + "\n" + name, { MAX_RELATED_TOPICS: 3, classificationRetainedCount: 0, ...context });
 }
 
 function actions(name, content, role = "user", owner = false, parentInactive = false) {
@@ -31,7 +31,7 @@ function actions(name, content, role = "user", owner = false, parentInactive = f
   renderToStaticMarkup(React.createElement(component, name === "PostMenu" ? { post: content, controls } : { comment: content, controls }));
   return Array.from(result);
 }
-const content = { id: "content", author_id: "author", topic_id: "topic", post_id: "post" };
+const content = { id: "content", author_id: "author", post_topics: [], post_id: "post" };
 
 test("Multiple Topic labels filter deleted links and stop the parent card click", () => {
   const Labels = getFunction("TopicLabels", { React, Link: ({ href, children, className }) => React.createElement("a", { href, className }, children) });
@@ -56,11 +56,34 @@ test("Shared Topic selector supports zero, multiple, and removing the initial To
   let changed;
   const props = { topics: [{ id: "a", title: "A" }, { id: "b", title: "B" }], selected: ["a"], disabled: false, onChange: (value) => { changed = Array.from(value); } };
   const tree = Selector(props);
-  const labels = tree.props.children[1].props.children[0];
+  const labels = tree.props.children.find(child => child?.type === "div").props.children[0];
   labels[1].props.children[0].props.onChange({ target: { checked: true } });
   assert.deepEqual(changed, ["a", "b"]);
   labels[0].props.children[0].props.onChange({ target: { checked: false } });
   assert.deepEqual(changed, []);
+});
+
+test("Topic selectors count to three, block a fourth, and free a slot on removal", () => {
+  const Selector = getFunction("TopicSelector", { React });
+  const topics = ["a", "b", "c", "d"].map(id => ({ id, title: id }));
+  const labels = tree => tree.props.children.find(child => child?.type === "div").props.children[0];
+  let selected = ["a", "b", "c"];
+  const onChange = ids => { selected = Array.from(ids); };
+  let tree = Selector({ topics, selected, onChange, disabled: false });
+  assert(renderToStaticMarkup(tree).includes("現在 3 / 3"));
+  assert(renderToStaticMarkup(tree).includes("関連トピックは最大3件まで設定できます"));
+  assert.equal(labels(tree)[3].props.children[0].props.disabled, true);
+  labels(tree)[3].props.children[0].props.onChange({ target: { checked: true } });
+  assert.deepEqual(selected, ["a", "b", "c"]);
+  labels(tree)[1].props.children[0].props.onChange({ target: { checked: false } });
+  tree = Selector({ topics, selected, onChange, disabled: false });
+  assert.equal(labels(tree)[3].props.children[0].props.disabled, false);
+  labels(tree)[3].props.children[0].props.onChange({ target: { checked: true } });
+  assert.deepEqual(selected, ["a", "c", "d"]);
+  tree = Selector({ topics, selected: ["a", "a"], retainedCount: 2, onChange, disabled: false });
+  assert(renderToStaticMarkup(tree).includes("現在 3 / 3"));
+  assert(renderToStaticMarkup(tree).includes("保持中の関連2件"));
+  assert.equal(labels(tree)[1].props.children[0].props.disabled, true);
 });
 
 test("Operation errors retain the DB code and message, not sensitive details", () => {
@@ -148,11 +171,12 @@ test("Inactive content cannot be edited and admin can unhide", () => {
   }
 });
 
-test("Canonical links are stable when Topic changes or is unset", () => {
+test("Canonical links are stable with zero, one or multiple related Topics", () => {
   const postLink = getFunction("postLink", {});
-  for (const topic_id of [null, "old-topic", "new-topic"]) {
-    assert.equal(postLink({ ...content, topic_id }), "/posts/content");
-    assert(!actions("PostMenu", { ...content, topic_id }).find((x) => x.label === "リンクをコピー").disabled);
+  for (const topicIds of [[], ["old-topic"], ["new-topic", "second-topic"]]) {
+    const post_topics = topicIds.map(id => ({ topic_id: id, topics: { id, title: id } }));
+    assert.equal(postLink({ ...content, post_topics }), "/posts/content");
+    assert(!actions("PostMenu", { ...content, post_topics }).find((x) => x.label === "リンクをコピー").disabled);
   }
   assert.equal(getFunction("commentLink", {})(content), "/posts/post#comment-content");
   assert(!actions("CommentMenu", content).find((x) => x.label === "リンクをコピー").disabled);
@@ -177,8 +201,8 @@ test("Optional Topic creation preserves image upload and refresh on every page",
         page, currentUser: { id: "author" }, busy: false, composerTopicIds: topicId ? [topicId] : [], composerTopics: [{ id: "topic" }],
         selectedImages: [{ file: {} }], bucket: "post-images",
         supabase: {
-          rpc: async (name, values) => { inserts.push({ table: name, values }); return { data: "new", error: null }; },
-          from: (table) => ({ insert: (values) => { inserts.push({ table, values }); return table === "posts" ? { select: () => ({ single: async () => ({ data: { id: "new" }, error: null }) }) } : Promise.resolve({ error: null }); } }),
+          rpc: async (name, values) => { assert.equal(name, "create_post"); assert.deepEqual(Object.keys(values).sort(), ["p_body", "p_topic_ids"]); inserts.push({ table: name, values }); return { data: "new", error: null }; },
+          from: (table) => { assert.equal(table, "post_images"); return { insert: (values) => { inserts.push({ table, values }); return Promise.resolve({ error: null }); } }; },
           storage: { from: () => ({ upload: async (_path, _file, options) => { assert.equal(options.contentType, "image/webp"); calls.push("upload"); return { error: null }; } }) },
         },
         FormData: class { get() { return " 本文 "; } }, crypto: { randomUUID: () => "image" },
@@ -206,11 +230,12 @@ test("Topic initial selection is limited to active Topic detail", async () => {
   }
 });
 
-test("Classification save requires member/admin and permits clearing the Topic", async () => {
-  for (const role of ["user", "member", "admin"]) {
-    const allowed = role !== "user";
+test("Classification save allows owner/member/admin, rejects other users, and can clear active links", async () => {
+  for (const [role, owner] of [["user", false], ["user", true], ["member", false], ["admin", false]]) {
+    const canModerate = role !== "user";
+    const allowed = owner || canModerate;
     const calls = [];
-    const context = { currentUser: { id: "viewer" }, canModerate: allowed, busy: false, changingTopicPost: { id: "post" }, changingTopicIds: [], currentUser: { id: "viewer" }, supabase: { rpc: async (name, values) => { calls.push({ name, values }); return { error: null }; } }, setBusy() {}, setChangingTopicPost() {}, refreshCurrentPage: async () => {}, setNotice() {} };
+    const context = { currentUser: { id: "viewer" }, canModerate, busy: false, changingTopicPost: { id: "post", author_id: owner ? "viewer" : "other" }, changingTopicIds: [], supabase: { rpc: async (name, values) => { calls.push({ name, values }); return { error: null }; } }, setBusy() {}, setChangingTopicPost() {}, refreshCurrentPage: async () => {}, setNotice() {} };
     await getFunction("savePostTopic", context)({ preventDefault() {} });
     assert.equal(calls.length, allowed ? 1 : 0);
     if (allowed) { assert.equal(calls[0].name, "set_post_topics"); assert.equal(calls[0].values.p_post_id, "post"); assert.deepEqual(Array.from(calls[0].values.p_topic_ids), []); }
@@ -221,7 +246,7 @@ test("Optional composer can submit when no Topics exist", () => {
   const context = { React, useRef: () => ({ current: null }), useState: () => [null, () => {}], useEffect() {}, X: () => null, Plus: () => null, ImagePlus: () => null, MAX_IMAGE_COUNT: 4, TopicSelector: getFunction("TopicSelector", { React }) };
   const Composer = getFunction("PostComposer", context);
   const html = renderToStaticMarkup(React.createElement(Composer, { topics: [], topicIds: [], onTopicChange() {}, topicsLoading: false, topicsError: null, close() {}, submit() {}, busy: false, imageInputRef: { current: null }, selectedImages: [], addSelectedImages() {}, removeSelectedImage() {} }));
-  assert(html.includes("関連トピック（任意・複数選択可）"));
+  assert(html.includes("関連トピック（任意・最大3件）"));
   assert(html.includes("トピックがなくても投稿できます。"));
   assert(!html.includes('disabled=""'));
 });
@@ -230,14 +255,14 @@ test("Latest migration definitions match the final schema", () => {
   const schema = fs.readFileSync(path.join(root, "supabase/schema.sql"), "utf8");
   const optional = fs.readFileSync(path.join(root, "supabase/migrations/20261014_optional_post_topic.sql"), "utf8");
   const member = fs.readFileSync(path.join(root, "supabase/migrations/20261014_member_moderation_and_post_detail.sql"), "utf8");
-  const migration = optional + "\n" + member + "\n" + fs.readFileSync(new URL("../supabase/migrations/20261031_post_topics_phase2.sql", import.meta.url), "utf8").replace(/\r/g, "");
+  const migration = optional + "\n" + member + "\n" + fs.readFileSync(new URL("../supabase/migrations/20261031_post_topics_phase2.sql", import.meta.url), "utf8").replace(/\r/g, "") + "\n" + fs.readFileSync(new URL("../supabase/migrations/20261101_limit_post_topics_to_three.sql", import.meta.url), "utf8");
   const definition = (text, name) => {
     text = text.replace(/\r/g, "");
     const start = text.lastIndexOf("create or replace function public." + name + "("); assert(start >= 0);
     const bodyStart = text.indexOf("as $$", start);
     return text.slice(start, text.indexOf("$$;", bodyStart + 5) + 3);
   };
-  for (const name of ["prevent_post_relationship_change", "set_post_topics", "get_post_for_display", "get_topic_posts_for_display", "record_post_view", "touch_topic_activity_from_link", "get_public_stats", "can_moderate", "set_post_hidden", "clear_post_hidden", "set_comment_hidden", "clear_comment_hidden"]) {
+  for (const name of ["prevent_post_relationship_change", "set_post_topics", "create_post", "get_post_topic_edit_state", "enforce_post_topic_limit", "get_post_for_display", "get_topic_posts_for_display", "record_post_view", "touch_topic_activity_from_link", "get_public_stats", "can_moderate", "set_post_hidden", "clear_post_hidden", "set_comment_hidden", "clear_comment_hidden"]) {
     assert.equal(definition(migration, name), definition(schema, name));
   }
   // Body/owner and Topic administration permissions deliberately retain is_admin.

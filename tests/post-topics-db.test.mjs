@@ -92,6 +92,7 @@ test('Phase 2 executes against a production-shaped Phase 1 database', { skip: !P
       post = result.rows[0].id;
       const links = await db.query('select topic_id from post_topics where post_id=$1',[post]);
       assert.equal(links.rows.length,new Set(topics).size);
+      assert.equal((await db.query('select topic_id from posts where id=$1',[post])).rows[0].topic_id,null);
     }
     const count = (await db.query('select count(*) n from posts')).rows[0].n;
     await assert.rejects(as('user','select create_post($1,$2)',['bad',[hidden[0]]]));
@@ -100,7 +101,14 @@ test('Phase 2 executes against a production-shaped Phase 1 database', { skip: !P
   await t.test('owner/member/admin associations; other user and direct writes rejected', async () => {
     await as('member','insert into topics(title,description) values($1,$2) returning id',['member-created','Topic creation remains open']);
     await assert.rejects(as('other','select set_post_topics($1,$2)',[post,[]]));
-    for (const role of ['user','member','admin']) await as(role,'select set_post_topics($1,$2)',[post,[active]]);
+    for (const role of ['user','member','admin']) {
+      await as(role,'select set_post_topics($1,$2)',[post,[active]]);
+      assert.equal((await db.query('select topic_id from posts where id=$1',[post])).rows[0].topic_id,null);
+    }
+    await as('user','select set_post_topics($1,$2)',[oldPost,[active2]]);
+    assert.equal((await db.query('select topic_id from posts where id=$1',[oldPost])).rows[0].topic_id,hidden[0]);
+    await assert.rejects(db.query('update posts set topic_id=$1 where id=$2',[active,oldPost]), /legacy topic_id is frozen/);
+    await as('user','select set_post_topics($1,$2)',[oldPost,[]]);
     await assert.rejects(as('user','update topics set title=$1 where id=$2',['hacked',active]));
     await assert.rejects(as('user','insert into post_topics(post_id,topic_id) values($1,$2)',[post,active2]));
     await assert.rejects(as('user','delete from post_topics where post_id=$1',[post]));
@@ -164,6 +172,43 @@ test('Phase 2 executes against a production-shaped Phase 1 database', { skip: !P
     assert.equal(stats.post_count,count);
     assert.equal((await db.query(`select count(*)::int n from posts where body ilike '%edited%'`)).rows[0].n,1);
   });
+  await db.exec(read('supabase/migrations/20261101_limit_post_topics_to_three.sql'));
+  await t.test('three-Topic cap applies to every create/edit role, unique IDs, and retained deleted links', async () => {
+    const topics = [];
+    for (let i=0;i<4;i++) topics.push((await db.query('insert into topics(title,author_id) values($1,$2) returning id',['limit '+i,ids.user])).rows[0].id);
+    for (const role of ['user','member','admin']) {
+      let created;
+      for (let count=0;count<=3;count++) {
+        created = (await as(role,'select create_post($1,$2) id',['limit',topics.slice(0,count)])).rows[0].id;
+        assert.equal((await db.query('select count(*)::int n from post_topics where post_id=$1',[created])).rows[0].n,count);
+      }
+      const before = (await db.query('select count(*) n from posts')).rows[0].n;
+      await assert.rejects(as(role,'select create_post($1,$2)',['too many',topics]), error => error.code === '23514');
+      assert.equal((await db.query('select count(*) n from posts')).rows[0].n,before);
+      await assert.rejects(as(role,'select set_post_topics($1,$2)',[created,topics]), error => error.code === '23514');
+      // Complete-set replacement: remove first, then fill the freed slot.
+      await as(role,'select set_post_topics($1,$2)',[created,topics.slice(0,2)]);
+      await as(role,'select set_post_topics($1,$2)',[created,[topics[0],topics[1],topics[3]]]);
+      assert.equal((await db.query('select count(*)::int n from post_topics where post_id=$1',[created])).rows[0].n,3);
+      await as(role,'select set_post_topics($1,$2)',[created,[topics[0],topics[0],topics[1],topics[1]]]);
+      assert.equal((await db.query('select count(*)::int n from post_topics where post_id=$1',[created])).rows[0].n,2);
+      await assert.rejects(as(role,'select set_post_topics($1,$2)',[created,[topics[0],null]]));
+    }
+    const own = (await as('user','select create_post($1,$2) id',['own',topics.slice(0,3)])).rows[0].id;
+    for (const role of ['member','admin']) await assert.rejects(as(role,'select set_post_topics($1,$2)',[own,topics]), error => error.code === '23514');
+    await as('admin','select soft_delete_topic($1)',[topics[0]]);
+    const editor = (await as('user','select * from get_post_topic_edit_state($1)',[own])).rows[0];
+    assert.equal(editor.retained_topic_count,1);
+    assert.equal(editor.topic_ids.length,2);
+    await assert.rejects(as('other','select * from get_post_topic_edit_state($1)',[own]));
+    await assert.rejects(as('anon','select * from get_post_topic_edit_state($1)',[own]));
+    await assert.rejects(as('user','select set_post_topics($1,$2)',[own,topics.slice(1)]), error => error.code === '23514');
+    assert.equal((await db.query('select count(*)::int n from post_topics where post_id=$1',[own])).rows[0].n,3);
+    // Even a trusted direct INSERT is capped, while a duplicate ON CONFLICT is harmless.
+    await assert.rejects(db.query('insert into post_topics(post_id,topic_id) values($1,$2)',[own,topics[3]]), error => error.code === '23514');
+    await db.query('insert into post_topics(post_id,topic_id) values($1,$2) on conflict do nothing',[own,topics[1]]);
+    await assert.rejects(db.query('update post_topics set topic_id=$1 where post_id=$2 and topic_id=$3',[topics[3],own,topics[1]]));
+  });
 });
 
 test('fresh schema executes independently', { skip: !PGlite }, async () => {
@@ -171,6 +216,22 @@ test('fresh schema executes independently', { skip: !PGlite }, async () => {
   await db.exec(managed);
   await db.exec(read('supabase/schema.sql'));
   await db.close();
+});
+
+test('limit migration reports existing excess and changes no associations', { skip: !PGlite }, async (t) => {
+  const db = new PGlite(); t.after(() => db.close());
+  await bootstrap(db, read('supabase/schema.sql'));
+  await db.exec('drop trigger post_topics_limit on public.post_topics');
+  const post=(await db.query('insert into posts(body,author_id) values($1,$2) returning id',['over-limit',ids.user])).rows[0].id;
+  for (let i=0;i<4;i++) {
+    const topic=(await db.query('insert into topics(title,author_id) values($1,$2) returning id',['excess '+i,ids.user])).rows[0].id;
+    await db.query('insert into post_topics(post_id,topic_id) values($1,$2)',[post,topic]);
+  }
+  const result=(await db.query(read('supabase/checks/20261101_post_topic_limit_preflight.sql'))).rows;
+  assert.equal(result.length,1); assert.equal(result[0].post_id,post); assert.equal(result[0].topic_count,4);
+  await assert.rejects(db.exec(read('supabase/migrations/20261101_limit_post_topics_to_three.sql')), error => error.message.includes(post) && error.message.includes('topic_count'));
+  assert.equal((await db.query('select count(*)::int n from post_topics where post_id=$1',[post])).rows[0].n,4);
+  assert.equal((await db.query("select count(*)::int n from pg_trigger where tgname='post_topics_limit'")).rows[0].n,0);
 });
 
 test('write pause blocks API-login definer RPCs and direct writes', { skip: !PGlite }, async (t) => {

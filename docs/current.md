@@ -2,19 +2,26 @@
 
 最終更新: 2026-11-01
 
-- Phase 2切替の前提からDashboardバックアップを外す方針で確定。書き込み停止・最終同期・transaction・旧列保持・直後検証・実操作確認は維持する。
-- lint/build/diffチェックとローカルDBを含む78テストが成功。buildはTurbopack内部エラー回避のためWebpack指定。本番DBはユーザー提供の適用後SQL結果で切替状態を検証済み。新アプリ配信と実アカウント操作は未確認。
+## 関連Topic最大3件（実装済み・本番未適用）
 
-## Phase 2切替状況（DB検証済み・アプリ配信待ち）
+- 0〜3件の選択、現在件数、上限時の追加停止/解除後の再選択を作成/編集UIへ実装。
+- 作成/編集RPCで重複を除いた最終関連総数を検証。保持中の削除済み関連も数え、Postロックとテーブルtriggerで全roleの上限を保証する。
+- 既存超過確認でPost `dc95882a-fc43-44bf-8183-bc1ec328eeae` に33件を確認。自動解除せず保持。本番は引き続きPhase 2方式で稼働し、3件上限のSQL/新UIは未適用・未配信。
+- `supabase/migrations/20261101_limit_post_topics_to_three.sql`は超過が残ると全体中断する。対象関連をユーザーが選んで整理した後、SQL適用→新UI反映の順で進める。旧列には書き込まない。
+
+- ユーザーからPhase 2移行・動作確認完了と、一般書き込み再開の報告を受領。Post ↔ Topicの正データは`post_topics`で、0〜3件のTopicを許容する。
+- 新アプリはcommit `17e272a`でVercelデプロイ成功を確認済み。user/member/adminによる操作もユーザーが確認済み。buildはWebpack指定。
+
+## Phase 2完了・旧列の運用確認期間
 
 - Phase 1は実DBで229関連、差分/重複/orphanなし、RLS有効・直接書き込み不可を確認済み。
-- Post 0..many Topic、複数選択・複数ラベル、本人/member/adminによる関連編集を実装。
-- Topic状態からPost/Comment/Reply/画像/Helpful/計測/統計を独立。Topic hiddenは停止し、旧3件を退避してsoft deleteへ変換するSQLを作成。
+- Post 0..3 Topic、複数選択・複数ラベル、本人/member/adminによる関連編集を実装。
+- Topic状態からPost/Comment/Reply/画像/Helpful/計測/統計を独立。Topic hiddenを廃止し、旧3件を退避してsoft deleteへ変換済み。Post/Comment/Replyのhiddenは維持。
 - Topicの広い直接UPDATEを閉じ、本文編集は本人/admin用RPCへ限定。
-- 切替SQL、DB書き込み停止/再開SQL、検証SQL、[本番切替手順](./post-topics-phase2-runbook.md)を準備。旧topic_id列は残し、FKと旧RPCは切替時に撤去。
-- 実DBはPost252件・関連231件、旧関連との不足/余分・重複・orphan=0。hidden退避3件、対象Post11件と関連の保持、権限・trigger・旧依存なしを確認。paused=trueを維持。
+- 切替時の実DBはPost252件・関連231件、旧関連との不足/余分・重複・orphan=0。hidden退避3件、対象Post11件と関連の保持、権限・trigger・旧依存なしを確認。一般書き込みは再開済み。
+- `posts.topic_id`は互換用でも正データでもなく、移行確認用の一時legacy column。旧FK/旧分類RPCは撤去済み。旧値は凍結して保持し、新規アプリ/RPC/RLS/queryで参照・更新しない。
 - 本体の最終一時baseline検証はエラーとなったため、全データの移行前後一致を検証済みとは扱わない。退避データと適用後の構造/権限を読み取り専用SQLで確認した。
-- ユーザーからmainへのcommit/pushによるVercel反映を承認済み。以下の旧実装記述より本節とdesign.mdのPhase 2仕様を優先する。
+- [切替手順](./post-topics-phase2-runbook.md)と切替前提の検証SQLは過去の記録。新方式の関連編集後に旧列との一致を求めたり、本体を再実行したりしない。撤去対象は[旧列依存の棚卸し](./post-topics-legacy-audit.md)を参照。
 
 ## 現在実装済みの機能
 
@@ -25,7 +32,7 @@
 - ホーム・Topic一覧・Topic詳細・Post一覧・検索・統計から開ける共通投稿ボトムシート。関連Topicは任意で、Topic詳細では開いているTopicを初期選択する。選択解除も可能。
 - 分類済み／未分類共通のPost詳細`/posts/[id]`と、Post／Commentの恒久リンク
 - Postカードからの詳細遷移、Commentアンカー移動、Helpful・画像・Comment・編集等の既存処理の再利用
-- Post / Commentの操作を集約する「…」メニュー。memberとadminはTopic分類変更・Post／Comment運営非表示を実行できる
+- Post / Commentの「…」メニュー。本人は自分の関連Topicを編集でき、member/adminは他人の関連も編集できる。Topic本文編集（作成者本人/admin）とは分離する。
 - Postへの画像添付・削除・拡大表示（ブラウザでデコード可能な画像を30MBまで受け付け、WebPへ最適化）
 - PostとCommentへのHelpfulの記録・取り消し・件数表示（自分の投稿・コメントも対象）
 - PostとCommentの編集日時表示、編集前本文の履歴保存
@@ -47,10 +54,10 @@
 
 ## 現在作業中の内容
 
-- Phase 2のDB切替状態はユーザー提供SQL結果で検証済み。アプリ配信とuser/member/adminの実操作確認を進める。完了までは書き込み停止を維持。
+- 多対多方式で通常運用し、旧列を撤去する前の整理・依存監査を行う。追加の書き込み停止や切替SQLの再実行は不要。
 - 実DBカタログではReply/Comment画像/詳細閲覧/統計等の既存定義を確認済み。過去の移行SQLを再適用する段階ではない。
 - ローカルPostgreSQLで旧schema＋実DBの広いTopic UPDATE＋Phase 1を再現し、切替・権限拒否・activity・関連保持を検証。
-- Supabase REST/Storage実体とPC/スマホの実機検証は切替手順に沿って実施する。実DBで検証済みとは扱わない。
+- 実操作確認の完了はユーザー報告に基づく。こちらから全実アカウントを操作したとは扱わない。
 
 ## 判明している不具合
 
@@ -71,9 +78,9 @@
 
 - 2026-09-19に`origin/main`の未取り込み2コミットを取り込み、PostとCommentの表示順を新しい順に統一した。取り込み前の変更は`backup-docs-and-profile-query`ブランチにも保存されている。
 - 画像のStorageファイル削除は画面操作で行う。ネットワーク失敗時に孤立ファイルが残る可能性への対策は未実装。
-- 実DBのTopic UPDATEが全authenticatedへ開放されていることを確認済み。Phase 2で直接UPDATEと広いpolicyを撤去し本人/admin用RPCへ限定する。既存の厳しい画像/Helpful/Storage policyは維持する。
+- 実DBにあったTopicの広いUPDATE policy/権限はPhase 2で撤去済み。本文編集は本人/admin用RPCへ限定。既存の画像/Helpful/Storage policyは維持する。
 - 新規登録のrole既定値は`user`。既存`member`を研究メンバー／限定運営として使用し、ユーザーのrole値は今回の移行では変更しない。
 
 ## 次に行う予定の作業
 
-[本番切替手順](./post-topics-phase2-runbook.md)をレビューし、直前バックアップ・DB書き込み停止・最終同期・SQL・新アプリ配信・権限確認・再開の順でPhase 2を適用する。今回は適用/commit/pushしない。Phase 3検証後、旧列/旧index等の撤去をPhase 4として別途実施する。
+多対多の運用確認後、旧列・旧index・旧列凍結triggerの比較部分・切替専用オブジェクトを撤去するPhase 4を別作業で計画する。今回は旧列を削除せず、DB変更の適用・commit/pushもしない。

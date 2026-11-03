@@ -1,4 +1,5 @@
 -- Read-only single statement: use after the missing-temporary-table error.
+-- Historical cutover recovery only. Do not compare legacy links during normal operation.
 -- No migration rerun, data modification, or maintenance release.
 with checks as (
   select
