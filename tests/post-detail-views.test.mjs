@@ -84,7 +84,7 @@ test("Home/Posts/Topic/search Post cards omit Comment bodies; detail preserves c
     React, useRouter: () => ({}), useRef: React.useRef, useState: React.useState, useEffect: React.useEffect,
     usePostViewObserver: () => null, postLink: (post) => `/posts/${post.id}`,
     Link: ({ children }) => children, LinkedText: ({ text }) => text, ReplyThread: () => null,
-    SectionTitle: () => null, TopicCard: () => null, Empty: () => null,
+    SortSwitch: () => null, SectionTitle: () => null, TopicCard: () => null, Empty: () => null,
     PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null,
     PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => "会話数", HelpfulButton: () => null, ViewCount: () => null,
     formatDate: () => "日時", formatContentDate: () => "日時",

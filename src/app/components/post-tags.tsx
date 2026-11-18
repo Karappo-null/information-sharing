@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import SortSwitch, { type SortOrder } from "./sort-switch";
 import { useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-export type Tag = { id: string; name: string; is_active: boolean; description?: string | null };
+export type Tag = { id: string; name: string; is_active: boolean; created_at?: string; description?: string | null };
 export const MAX_POST_TAGS = 5;
 export const tagLimitMessage = "タグは最大5件まで設定できます";
 
@@ -93,7 +94,9 @@ export function TagManager({ client, tags, refresh }: {
   </details>;
 }
 
-export function TagCatalog({ client, tags, loaded, loadError, counts, countError, isAdmin, refresh }: {
+export function TagCatalog({ sort, visibleIds, client, tags, loaded, loadError, counts, countError, isAdmin, refresh }: {
+  sort: SortOrder;
+  visibleIds: string[] | null;
   client: SupabaseClient;
   tags: Tag[];
   loaded: boolean;
@@ -104,19 +107,21 @@ export function TagCatalog({ client, tags, loaded, loadError, counts, countError
   refresh: () => Promise<void>;
 }) {
 
+  const byId = new Map(tags.map((tag) => [tag.id, tag]));
+  const visibleTags = visibleIds === null ? tags : visibleIds.flatMap((id) => byId.has(id) ? [byId.get(id)!] : []);
   return <section className="min-w-0">
     <p className="text-sm font-semibold text-[#3460fb]">TAGS</p>
-    <h1 className="text-3xl font-bold">タグ一覧</h1>
+    <h1 className="text-3xl font-bold">タグ一覧</h1><SortSwitch sort={sort} path="/tags" />
     {isAdmin && loaded && !loadError && <TagManager client={client} tags={tags} refresh={refresh} />}
     {loadError && <p role="alert" className="text-sm text-red-700">タグ一覧を読み込めませんでした。</p>}
     {countError && <p role="alert" className="mb-3 text-sm text-red-700">関連投稿の件数を読み込めませんでした。</p>}
     <div className="mt-5 grid min-w-0 gap-3 md:grid-cols-2">
-      {tags.map((tag) => <Link key={tag.id} href={`/tags/${tag.id}`} className="min-w-0 rounded-2xl border border-[#dce5df] bg-white p-5 hover:border-[#3460fb]">
+      {visibleTags.map((tag) => <Link key={tag.id} href={`/tags/${tag.id}`} className="min-w-0 rounded-2xl border border-[#dce5df] bg-white p-5 hover:border-[#3460fb]">
         <p className="font-semibold [overflow-wrap:anywhere]">{tag.name}{!tag.is_active && <span className="ml-2 text-xs text-[#537064]">利用停止</span>}</p>
         <p className="mt-2 text-sm text-[#537064]">{counts ? `${counts.get(tag.id) ?? 0} 件の投稿` : countError ? "件数不明" : "件数を読み込み中…"}</p>
       </Link>)}
     </div>
     {!loaded && <p className="text-sm text-[#537064]">タグを読み込んでいます…</p>}
-    {loaded && !loadError && !tags.length && <p className="text-sm text-[#537064]">まだタグがありません。</p>}
+    {loaded && !loadError && !visibleTags.length && <p className="text-sm text-[#537064]">該当するタグがありません。</p>}
   </section>;
 }

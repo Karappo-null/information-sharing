@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 let PGlite;
 try { ({ PGlite } = require(process.env.PGLITE_MODULE || '@electric-sql/pglite')); }
 catch (error) { if (process.env.PGLITE_MODULE) throw error; }
-const read = (path) => fs.readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const read = (path) => fs.readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const managed = `
 create role anon; create role authenticated; create role authenticator login;
 grant anon, authenticated to authenticator;
@@ -316,4 +316,74 @@ test('Post tags enforce roles, retirement and atomic creation', { skip: !PGlite 
   assert.equal(await getCount('user'), 1);
   assert.equal(await getCount('admin'), 2);
   assert.equal(await count(five), 5);
+});
+
+test('Popular Posts use Helpful only, within thirty days, independent of Topics and Tags', { skip: !PGlite }, async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await bootstrap(db, read('supabase/schema.sql').split('\n-- Popular Posts by Helpful in the last 30 days\n')[0]);
+  await db.exec(read('supabase/migrations/20261118_popular_posts.sql'));
+  const makePost = async (body, age, flags = '') => (await db.query(
+    `insert into posts(body, author_id, created_at ${flags ? ', ' + flags.split('|')[0] : ''})
+      values ($1, $2, now() - $3::interval ${flags ? ', ' + flags.split('|')[1] : ''}) returning id`,
+    [body, ids.user, age]
+  )).rows[0].id;
+  const old = await makePost('old but many votes', '31 days');
+  const newer = await makePost('newer tie', '1 day');
+  const older = await makePost('older tie', '2 days');
+  const top = await makePost('most helpful', '29 days');
+  const zero = await makePost('no votes', '1 hour');
+  const deleted = await makePost('deleted', '1 hour', "deleted_at, deleted_by|now(), '" + ids.admin + "'");
+  const hiddenPost = await makePost('hidden', '1 hour', "hidden_at, hidden_by|now(), '" + ids.admin + "'");
+  const future = await makePost('future', '-1 day');
+  const votes = async (post, users) => {
+    for (const user of users) await db.query('insert into post_helpful(post_id, user_id) values ($1, $2)', [post, user]);
+  };
+  for (const post of [old, top, deleted, hiddenPost, future]) await votes(post, [ids.user, ids.other, ids.member]);
+  for (const post of [newer, older]) await votes(post, [ids.user, ids.other]);
+  const deletedTopic = (await db.query("insert into topics(title, author_id, deleted_at, deleted_by) values ('removed', $1, now(), $1) returning id", [ids.admin])).rows[0].id;
+  const secondTopic = (await db.query("insert into topics(title, author_id) values ('second', $1) returning id", [ids.admin])).rows[0].id;
+  await db.query('insert into post_topics(post_id, topic_id) values ($1, $2), ($1, $3)', [top, deletedTopic, secondTopic]);
+  const tagIds = (await db.query("insert into tags(name) values ('popular tag A'), ('popular tag B') returning id")).rows.map(row => row.id);
+  await db.query('insert into post_tags(post_id, tag_id, slot) values ($1, $2, 1), ($1, $3, 2)', [top, ...tagIds]);
+  await db.exec(read('supabase/migrations/20261118_popular_topics_tags.sql'));
+  const thirdTopic = (await db.query("insert into topics(title, author_id) values ('third', $1) returning id", [ids.admin])).rows[0].id;
+  await db.query('insert into post_topics(post_id, topic_id) values ($1, $2), ($3, $4)', [newer, secondTopic, older, thirdTopic]);
+  await db.query('insert into post_tags(post_id, tag_id, slot) values ($1, $2, 1)', [newer, tagIds[1]]);
+  const thirdTag = (await db.query("insert into tags(name, created_at) values ('older equal score tag', '2000-01-01') returning id")).rows[0].id;
+  await db.query('insert into post_tags(post_id, tag_id, slot) values ($1, $2, 3)', [top, thirdTag]);
+
+
+  for (const role of ['user', 'member', 'admin']) {
+    await db.query("select set_config('request.jwt.claim.sub', $1, false)", [ids[role]]);
+    await db.exec('set role authenticated');
+    try {
+      const rows = (await db.query('select * from get_popular_post_ids()')).rows;
+      assert.deepEqual(rows.map(row => row.post_id), [top, newer, older]);
+      assert.deepEqual(rows.map(row => Number(row.helpful_count)), [3, 2, 2]);
+      assert.equal((await db.query('select * from get_popular_post_ids(2)')).rows.length, 2);
+      const topicScores = (await db.query("select * from get_popular_classification_ids('topic')")).rows;
+      assert.deepEqual(topicScores.map(row => [row.id, Number(row.helpful_count)]), [[secondTopic, 5], [thirdTopic, 2]]);
+      const tagScores = (await db.query("select * from get_popular_classification_ids('tag')")).rows;
+      assert.deepEqual(tagScores.map(row => [row.id, Number(row.helpful_count)]), [[tagIds[1], 5], [tagIds[0], 3], [thirdTag, 3]]);
+      const related = (await db.query('select * from get_popular_related_post_ids($1, null, null)', [secondTopic])).rows;
+      assert.deepEqual(related.map(row => row.post_id), [top, newer]);
+      assert.equal((await db.query('select * from get_popular_related_post_ids(null, $1, 1)', [tagIds[1]])).rows[0].post_id, top);
+      assert.equal((await db.query("select * from get_popular_classification_ids('topic', 1)")).rows.length, 1);
+
+      await assert.rejects(db.query('select * from get_popular_post_ids(0)'), /invalid limit/);
+    } finally { await db.exec('reset role'); }
+  }
+  await db.query('delete from post_helpful where post_id = $1', [top]);
+  await db.query("select set_config('request.jwt.claim.sub', $1, false)", [ids.user]);
+  await db.exec('set role authenticated');
+  assert.deepEqual((await db.query('select * from get_popular_post_ids()')).rows.map(row => row.post_id), [newer, older]);
+  await db.exec('reset role');
+  await db.exec('set role anon');
+  await assert.rejects(db.query('select * from get_popular_post_ids()'), /permission denied/);
+  await assert.rejects(db.query("select * from get_popular_classification_ids('topic')"), /permission denied/);
+  await assert.rejects(db.query('select * from get_popular_related_post_ids()'), /permission denied/);
+
+  await db.exec('reset role');
+  assert(zero);
 });

@@ -1,5 +1,9 @@
 import ShareboardApp from "@/app/components/shareboard-app";
 
-export default function TagsPage() {
-  return <ShareboardApp page="tags" />;
+export default async function Page({ searchParams }: {
+  searchParams: Promise<{ sort?: string }>;
+}) {
+  const { sort } = await searchParams;
+  const sortOrder = sort === "popular" ? "popular" : "newest";
+  return <ShareboardApp key={sortOrder} page="tags" sortOrder={sortOrder} />;
 }

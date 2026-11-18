@@ -88,3 +88,9 @@
 ### 投稿タグ
 
 投稿は既存タグを0〜5件付けられる。全ログイン利用者が `/tags` でタグ一覧と関連投稿件数を確認でき、タグ詳細や投稿のタグラベルから関連投稿を読める。adminはタグ一覧の管理欄で作成・改名・説明編集・利用停止・再開ができる。停止済みタグは新規付与から外し、既存の関連と利用停止表示を維持する。DBは `20261104_add_post_tags.sql`、`20261104_tag_catalog_and_five_slots.sql` の順で適用する。
+
+## ホームと新着順・人気順
+
+ホームは人気Topic、人気Post、最近のTopic、最近のPostを順に最大10件ずつ表示する。人気は過去30日以内の有効PostのHelpfulを用い、Topic/Tagでは関連Postの合計とする。人気の0件を除外し、削除済みTopicは表示しない。新着順は各コンテンツの作成日時。/posts・/topics・/tags・Topic詳細・Tag詳細で並び順をURLに保持できる。
+
+適用SQLは supabase/migrations/20261118_popular_topics_tags.sql。先の20261118_popular_posts.sqlが未適用でも、この拡張SQLだけで必要な人気順RPCを作成できる。Tagのcreated_atが未導入なら追加し、既存行に移行時刻を設定する。本番適用は別途実施する。
