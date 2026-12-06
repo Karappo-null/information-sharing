@@ -94,3 +94,9 @@
 ホームは人気Topic、人気Post、最近のTopic、最近のPostを順に最大10件ずつ表示する。人気は過去30日以内の有効PostのHelpfulを用い、Topic/Tagでは関連Postの合計とする。人気の0件を除外し、削除済みTopicは表示しない。新着順は各コンテンツの作成日時。/posts・/topics・/tags・Topic詳細・Tag詳細で並び順をURLに保持できる。
 
 適用SQLは supabase/migrations/20261118_popular_topics_tags.sql。先の20261118_popular_posts.sqlが未適用でも、この拡張SQLだけで必要な人気順RPCを作成できる。Tagのcreated_atが未導入なら追加し、既存行に移行時刻を設定する。本番適用は別途実施する。
+
+## アプリ内通知
+
+ベルから/notificationsへ移動し、未読/既読通知を確認できる。/notifications/settingsでコメント・返信通知（初期ON）とタグ・トピックの購読（初期なし）を設定する。タグ・トピック詳細でも、OFF時の「通知する」とON時の「通知解除」から切り替え可能。新規Postの分類確定後に通知し、複数購読一致でも1件にまとめる。後日の分類追加では再通知しない。
+
+必要SQLはsupabase/migrations/20261206_in_app_notifications.sql。削除・非表示の対象は通知の本文と遷移先を返さず、履歴は保持する。本番適用は未実施。

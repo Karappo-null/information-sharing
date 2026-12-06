@@ -387,3 +387,107 @@ test('Popular Posts use Helpful only, within thirty days, independent of Topics 
   await db.exec('reset role');
   assert(zero);
 });
+
+test('Notifications are private, transactional, deduplicated and masked after moderation', { skip: !PGlite }, async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await bootstrap(db, read('supabase/schema.sql').split('-- In-app notifications')[0]);
+  await db.exec(read('supabase/migrations/20261206_in_app_notifications.sql'));
+
+  async function as(role, sql, params = []) {
+    await db.query("select set_config('request.jwt.claim.sub', $1, false)", [ids[role] ?? '']);
+    await db.exec(role === 'anon' ? 'set role anon' : 'set role authenticated');
+    try { return await db.query(sql, params); }
+    finally { await db.exec('reset role'); }
+  }
+  const topicIds = (await db.query("insert into topics(title, author_id) values ('follow A', $1), ('follow B', $1) returning id", [ids.user])).rows.map(row => row.id);
+  const tagIds = (await db.query("insert into tags(name) values ('notify A'), ('notify B') returning id")).rows.map(row => row.id);
+  for (const role of ['user', 'member', 'admin']) {
+    await as(role, 'insert into topic_subscriptions(user_id, topic_id) values ($1, $2)', [ids[role], topicIds[0]]);
+    await as(role, 'insert into tag_subscriptions(user_id, tag_id) values ($1, $2)', [ids[role], tagIds[0]]);
+  }
+  await assert.rejects(as('other', 'insert into topic_subscriptions(user_id, topic_id) values ($1, $2)', [ids.user, topicIds[1]]), /row-level security/);
+  await assert.rejects(as('other', 'insert into notification_preferences(user_id) values ($1)', [ids.user]), /row-level security/);
+  assert.equal((await as('other', 'select * from topic_subscriptions')).rows.length, 0);
+  assert.equal((await as('other', 'delete from tag_subscriptions where user_id = $1 returning user_id', [ids.user])).rows.length, 0);
+
+  // Simulate a repeated generator invocation for the same source event.
+  await db.exec(`create constraint trigger posts_notify_followers_retry after insert on posts
+    deferrable initially deferred for each row execute function public.notify_new_post()`);
+  await db.exec('begin');
+  const post = (await as('user', "select create_post_with_tags('new private text', $1, $2) as id", [[topicIds[0]], [tagIds[0]]])).rows[0].id;
+  assert.equal((await db.query('select id from notifications')).rows.length, 0);
+  await db.exec('commit');
+  await db.exec('drop trigger posts_notify_followers_retry on posts');
+  assert.equal((await db.query("select id from notifications where post_id = $1 and kind = 'post'", [post])).rows.length, 2);
+  assert.equal((await as('user', 'select * from notifications')).rows.length, 0);
+  const memberNotification = (await as('member', 'select * from list_notifications()')).rows[0];
+  assert.equal(memberNotification.excerpt, 'new private text');
+  assert.equal(memberNotification.target_url, '/posts/' + post);
+  assert.equal(Number((await as('member', 'select get_unread_notification_count() as n')).rows[0].n), 1);
+  await as('other', 'select mark_notification_read($1)', [memberNotification.id]);
+  assert.equal((await db.query('select read_at from notifications where id = $1', [memberNotification.id])).rows[0].read_at, null);
+  await as('member', 'select mark_notification_read($1)', [memberNotification.id]);
+  const firstRead = (await db.query('select read_at from notifications where id = $1', [memberNotification.id])).rows[0].read_at;
+  await as('member', 'select mark_notification_read($1)', [memberNotification.id]);
+  assert.deepEqual((await db.query('select read_at from notifications where id = $1', [memberNotification.id])).rows[0].read_at, firstRead);
+  await assert.rejects(as('member', "update notifications set read_at = now() where id = $1", [memberNotification.id]), /permission denied/);
+  await assert.rejects(as('member', "insert into notifications(user_id, kind, post_id) values ($1, 'post', $2)", [ids.member, post]), /permission denied/);
+  await assert.rejects(as('member', 'select notify_new_post()'), /permission denied/);
+  assert.equal((await as('admin', 'select * from notifications where user_id = $1', [ids.member])).rows.length, 0);
+
+  await assert.rejects(as('user', "select create_post_with_tags('bad transaction', $1, $2)", [[topicIds[0]], ['00000000-0000-0000-0000-000000000000']]), /利用できません/);
+  assert.equal((await db.query("select id from posts where body = 'bad transaction'")).rows.length, 0);
+
+  await as('other', 'insert into topic_subscriptions(user_id, topic_id) values ($1, $2)', [ids.other, topicIds[1]]);
+  await as('other', 'insert into tag_subscriptions(user_id, tag_id) values ($1, $2)', [ids.other, tagIds[1]]);
+  await as('member', 'select set_post_topics($1, $2)', [post, topicIds]);
+  await as('member', 'select set_post_tags($1, $2)', [post, tagIds]);
+  assert.equal((await db.query("select id from notifications where kind = 'post' and post_id = $1", [post])).rows.length, 2);
+  await as('other', 'delete from tag_subscriptions where user_id = $1 and tag_id = $2', [ids.other, tagIds[1]]);
+  const unfollowed = (await as('user', "select create_post_with_tags('not subscribed', '{}', $1) as id", [[tagIds[1]]])).rows[0].id;
+  assert.equal((await db.query('select id from notifications where post_id = $1', [unfollowed])).rows.length, 0);
+  await as('other', 'insert into tag_subscriptions(user_id, tag_id) values ($1, $2)', [ids.other, tagIds[1]]);
+  const tagOnly = (await as('user', "select create_post_with_tags('tag only', '{}', $1) as id", [[tagIds[1]]])).rows[0].id;
+  assert.equal((await db.query('select user_id from notifications where post_id = $1', [tagOnly])).rows[0].user_id, ids.other);
+
+  const comment = (await as('other', "select create_comment_with_images($1, 'comment text', '{}') as id", [post])).rows[0].id;
+  assert.equal((await as('user', 'select * from list_notifications()')).rows[0].target_url, '/posts/' + post + '#comment-' + comment);
+  const reply = (await as('member', "select create_reply($1, 'reply text') as id", [comment])).rows[0].id;
+  assert((await as('other', 'select * from list_notifications()')).rows.some(row => row.target_url === '/posts/' + post + '#reply-' + reply));
+  const firstPage = (await as('other', 'select * from list_notifications(null, null, 1)')).rows;
+  const secondPage = (await as('other', 'select * from list_notifications($1, $2, 1)', [firstPage[0].created_at, firstPage[0].id])).rows;
+  assert.equal(secondPage.length, 1);
+  assert.notEqual(secondPage[0].id, firstPage[0].id);
+  await as('other', "select create_reply($1, 'self reply')", [comment]);
+  await as('user', "select create_comment_with_images($1, 'self comment', '{}')", [post]);
+  assert.equal((await db.query("select id from notifications where kind = 'reply'")).rows.length, 1);
+  assert.equal((await db.query("select id from notifications where kind = 'comment'")).rows.length, 1);
+  await as('user', 'select set_notification_preferences(false, true)');
+  await as('user', 'select set_notification_preferences(null, false)');
+  assert.deepEqual((await as('user', 'select comments_enabled, replies_enabled from notification_preferences')).rows, [{ comments_enabled: false, replies_enabled: false }]);
+  await as('user', 'select set_notification_preferences(null, true)');
+
+  await as('other', "select create_comment_with_images($1, 'disabled comment', '{}')", [post]);
+  assert.equal((await db.query("select id from notifications where kind = 'comment'")).rows.length, 1);
+  await as('other', 'select set_notification_preferences(true, false)');
+  await as('member', "select create_reply($1, 'disabled reply')", [comment]);
+  assert.equal((await db.query("select id from notifications where kind = 'reply'")).rows.length, 1);
+  assert.equal((await as('admin', 'select * from notification_preferences where user_id = $1', [ids.other])).rows.length, 0);
+  assert.equal((await as('member', 'update notification_preferences set comments_enabled = false where user_id = $1 returning user_id', [ids.other])).rows.length, 0);
+
+  await as('admin', "select set_comment_hidden($1, 'test')", [comment]);
+  const replyRows = (await as('other', 'select * from list_notifications()')).rows.filter(row => row.kind === 'reply');
+  assert.equal(replyRows[0].excerpt, null);
+  assert.equal(replyRows[0].target_url, null);
+  await as('admin', "select set_post_hidden($1, 'test')", [post]);
+  const masked = (await as('member', 'select * from list_notifications()')).rows.find(row => row.id === memberNotification.id);
+  assert.equal(masked.excerpt, null);
+  assert.equal(masked.target_url, null);
+  await as('admin', 'select clear_post_hidden($1)', [post]);
+  await as('user', 'select soft_delete_post($1)', [post]);
+  assert.equal((await as('member', 'select * from list_notifications()')).rows.find(row => row.id === memberNotification.id).excerpt, null);
+  await assert.rejects(as('anon', 'select * from list_notifications()'), /permission denied/);
+  await assert.rejects(as('anon', 'select get_unread_notification_count()'), /permission denied/);
+  await assert.rejects(as('anon', 'select set_notification_preferences(true, true)'), /permission denied/);
+});
