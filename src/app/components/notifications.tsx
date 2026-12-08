@@ -14,7 +14,7 @@ type NotificationContextValue = {
 };
 const NotificationContext = createContext<NotificationContextValue | null>(null);
 
-function useNotifications() {
+export function useNotifications() {
   const context = useContext(NotificationContext);
   if (!context) throw new Error("NotificationProvider is required");
   return context;
@@ -101,17 +101,18 @@ export function FollowButton({ kind, targetId, available }: { kind: FollowKind; 
 }
 
 type AppNotification = {
-  id: string; kind: "post" | "comment" | "reply" | "importance"; created_at: string; read_at: string | null;
+  id: string; kind: "post" | "comment" | "reply" | "importance" | "broadcast"; created_at: string; read_at: string | null;
   excerpt: string | null; target_url: string | null; context_name?: string | null;
 };
 const labels = {
   post: "新しい投稿があります",
   importance: "投稿が重要に設定されました",
+  broadcast: "全員通知",
   comment: "自分の投稿にコメントが届きました",
   reply: "自分のコメントに返信が届きました",
 };
 
-export function NotificationList() {
+export function NotificationList({ admin = false }: { admin?: boolean }) {
   const { client, refresh } = useNotifications();
   const router = useRouter();
   const [items, setItems] = useState<AppNotification[]>([]);
@@ -152,7 +153,7 @@ export function NotificationList() {
   return <section className="mx-auto max-w-3xl">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-3xl font-bold">通知</h1>
-      <div className="flex items-center gap-4 text-sm text-[#3460fb]"><button type="button" disabled={busy} onClick={() => void fetchPage()}>更新</button><Link href="/notifications/settings">通知設定</Link></div>
+      <div className="flex flex-wrap items-center gap-4 text-sm text-[#3460fb]"><button type="button" disabled={busy} onClick={() => void fetchPage()}>更新</button><Link href="/notifications/settings">通知設定</Link>{admin && <Link href="/admin/notifications">全員通知を作成</Link>}</div>
     </div>
     {error && <p role="alert" className="mt-4 text-sm text-red-700">{error}</p>}
     {!loaded && busy && <p className="mt-5 text-sm text-[#537064]">読み込み中…</p>}
@@ -167,7 +168,8 @@ export function NotificationList() {
         event.preventDefault();
         void open(item);
       }} onAuxClick={() => void markRead(item)} className="block rounded-lg [overflow-wrap:anywhere] hover:underline">
-        <p className="text-sm font-semibold">{item.kind === "post" && item.context_name ? `「${item.context_name}」に新しい投稿があります` : labels[item.kind]}</p>
+        {item.kind === "broadcast" && <p className="mb-1 text-xs text-[#537064]">全員通知</p>}
+        <p className="text-sm font-semibold">{item.kind === "broadcast" ? item.context_name ?? labels.broadcast : item.kind === "post" && item.context_name ? `「${item.context_name}」に新しい投稿があります` : labels[item.kind]}</p>
         {item.excerpt && <p className={`mt-2 whitespace-pre-wrap text-sm leading-6 text-[#537064] ${(item.kind === "post" || item.kind === "importance") ? "line-clamp-2" : "line-clamp-3"}`}>{item.excerpt}</p>}
       </Link> : <p className="text-sm text-[#71847b]">この通知の内容は現在表示できません。</p>}
       {!item.read_at && <button type="button" className="mt-3 text-sm text-[#3460fb]" onClick={() => void markRead(item)}>既読にする</button>}

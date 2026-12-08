@@ -669,3 +669,77 @@ test('Post importance is moderator-only and sends opt-in notices once per transi
   await as('user', 'select soft_delete_post($1)', [post]);
   await assert.rejects(as('admin', "select set_post_importance($1, 'normal')", [post]), /post not available/);
 });
+
+test('Admin broadcasts are atomic, idempotent, delivered to the send-time membership, and private', { skip: !PGlite }, async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await bootstrap(db, read('supabase/schema.sql').split('-- Admin broadcast notifications')[0]);
+  await db.exec(read('supabase/migrations/20261208_admin_broadcast_notifications.sql'));
+  const people = { ...ids, fresh: '10000000-0000-0000-0000-000000000005' };
+  async function as(role, sql, params = []) {
+    await db.query("select set_config('request.jwt.claim.sub', $1, false)", [people[role] ?? '']);
+    await db.exec(role === 'anon' ? 'set role anon' : 'set role authenticated');
+    try { return await db.query(sql, params); } finally { await db.exec('reset role'); }
+  }
+  const requestId = (await db.query('select gen_random_uuid() as id')).rows[0].id;
+  const send = 'select * from send_broadcast($1, $2, $3)';
+  for (const role of ['user', 'member']) await assert.rejects(as(role, send, [requestId, 'Notice', 'Body']), /not authorized/);
+  await assert.rejects(as('anon', send, [requestId, 'Notice', 'Body']), /permission denied/);
+  for (const role of ['user', 'other', 'member', 'admin']) {
+    await as(role, 'select set_notification_preferences(false, false)');
+    await as(role, 'select set_notification_global_preferences(false, false)');
+    await as(role, 'select set_important_notice_preference(false)');
+  }
+  await assert.rejects(as('admin', send, [requestId, '   ', 'Body']), /invalid broadcast/);
+  await assert.rejects(as('admin', send, [requestId, String.fromCharCode(10), 'Body']), /invalid broadcast/);
+  await assert.rejects(as('admin', send, [requestId, 'x'.repeat(121), 'Body']), /invalid broadcast/);
+  await assert.rejects(as('admin', send, [requestId, 'Notice', 'x'.repeat(10001)]), /invalid broadcast/);
+  const sent = (await as('admin', send, [requestId, ' Notice ', 'Body with https://example.com'])).rows[0];
+  assert.equal(Number(sent.recipient_count), 4);
+  assert.equal((await db.query('select id from broadcast_messages')).rows.length, 1);
+  assert.equal((await db.query("select id from notifications where kind = 'broadcast'")).rows.length, 4);
+  for (const role of ['user', 'other', 'member', 'admin']) {
+    const notice = (await as(role, 'select * from list_notifications()')).rows[0];
+    assert.equal(notice.kind, 'broadcast');
+    assert.equal(notice.context_name, 'Notice');
+    assert.equal(notice.excerpt, 'Body with https://example.com');
+    assert.equal(notice.target_url, '/notifications/broadcasts/' + sent.id);
+    assert.equal((await as(role, 'select body from broadcast_messages where id = $1', [sent.id])).rows[0].body, 'Body with https://example.com');
+    assert.equal(Number((await as(role, 'select get_unread_notification_count() as n')).rows[0].n), 1);
+  }
+  const userReceipt = (await as('user', "select id from notifications where kind = 'broadcast'")).rows[0].id;
+  await as('member', 'select mark_notification_read($1)', [userReceipt]);
+  assert.equal(Number((await as('user', 'select get_unread_notification_count() as n')).rows[0].n), 1);
+  await as('user', 'select mark_notification_read($1)', [userReceipt]);
+  assert.equal(Number((await as('user', 'select get_unread_notification_count() as n')).rows[0].n), 0);
+  assert.equal(Number((await as('member', 'select get_unread_notification_count() as n')).rows[0].n), 1);
+  assert.equal((await as('admin', send, [requestId, 'Notice', 'Body with https://example.com'])).rows[0].id, sent.id);
+  assert.equal((await db.query("select id from notifications where kind = 'broadcast'")).rows.length, 4);
+  await assert.rejects(as('admin', send, [requestId, 'Different title', 'Body']), /cannot be reused/);
+  await assert.rejects(as('user', "insert into broadcast_messages(request_id, title, body) values ($1, 'x', 'y')", [requestId]), /permission denied/);
+  await assert.rejects(as('member', "update broadcast_messages set body = 'changed' where id = $1", [sent.id]), /permission denied/);
+  await assert.rejects(as('admin', 'delete from broadcast_messages where id = $1', [sent.id]), /permission denied/);
+
+  await db.query("insert into auth.users(id, raw_user_meta_data) values ($1, '{\"display_name\":\"fresh\"}')", [people.fresh]);
+  assert.equal((await as('fresh', 'select * from list_notifications()')).rows.length, 0);
+  assert.equal((await as('fresh', 'select * from broadcast_messages where id = $1', [sent.id])).rows.length, 0);
+  assert.equal(Number((await as('admin', send, [requestId, 'Notice', 'Body with https://example.com'])).rows[0].recipient_count), 4);
+  assert.equal((await as('fresh', 'select * from notifications')).rows.length, 0);
+
+  const failedId = (await db.query('select gen_random_uuid() as id')).rows[0].id;
+  await db.exec("alter table notifications add constraint reject_broadcast_fixture check (kind <> 'broadcast') not valid");
+  await assert.rejects(as('admin', send, [failedId, 'Rollback', 'All or nothing']), { code: '23514' });
+  assert.equal((await db.query('select * from broadcast_messages where request_id = $1', [failedId])).rows.length, 0);
+  assert.equal((await db.query("select id from notifications where kind = 'broadcast'")).rows.length, 4);
+  await db.exec('alter table notifications drop constraint reject_broadcast_fixture');
+  const second = (await as('admin', send, [failedId, 'Rollback', 'All or nothing'])).rows[0];
+  assert.equal(Number(second.recipient_count), 5);
+  assert.equal((await as('fresh', 'select * from broadcast_messages')).rows.length, 1);
+  assert.equal((await as('admin', 'select * from broadcast_messages')).rows.length, 2);
+  assert.equal((await db.query("select id from notifications where kind = 'broadcast'")).rows.length, 9);
+
+  const post = (await as('user', "select create_post('unrelated post', '{}') as id")).rows[0].id;
+  await as('member', "select set_post_importance($1, 'important')", [post]);
+  assert.equal((await db.query('select id from broadcast_messages')).rows.length, 2);
+  assert.equal((await db.query("select id from notifications where kind = 'broadcast'")).rows.length, 9);
+});
