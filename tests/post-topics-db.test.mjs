@@ -586,3 +586,86 @@ test('All-classification notifications preserve individual settings and choose s
   assert.equal((await db.query('select count(*)::int as n from topic_subscriptions')).rows[0].n, 2);
   assert.equal((await db.query('select count(*)::int as n from tag_subscriptions')).rows[0].n, 2);
 });
+
+test('Post importance is moderator-only and sends opt-in notices once per transition', { skip: !PGlite }, async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await bootstrap(db, read('supabase/schema.sql').split('-- Post importance')[0]);
+  await db.query('insert into notification_preferences(user_id, comments_enabled, replies_enabled) values ($1, false, false)', [ids.user]);
+  await db.exec(read('supabase/migrations/20261208_post_importance.sql'));
+  async function as(role, sql, params = []) {
+    await db.query("select set_config('request.jwt.claim.sub', $1, false)", [ids[role] ?? '']);
+    await db.exec(role === 'anon' ? 'set role anon' : 'set role authenticated');
+    try { return await db.query(sql, params); } finally { await db.exec('reset role'); }
+  }
+  const settings = (await as('user', 'select * from notification_preferences')).rows[0];
+  assert.equal(settings.important_notices_enabled, true);
+  assert.equal(settings.comments_enabled, false);
+  assert.equal(settings.replies_enabled, false);
+  await as('other', 'select set_important_notice_preference(false)');
+  const otherSettings = (await as('other', 'select * from notification_preferences')).rows[0];
+  assert.equal(otherSettings.comments_enabled, true);
+  assert.equal(otherSettings.replies_enabled, true);
+  await as('other', 'select set_notification_global_preferences(true, true)');
+  await as('other', 'select set_important_notice_preference(true)');
+  assert.equal((await as('other', 'select * from notification_preferences')).rows[0].notify_all_topics, true);
+  await as('other', 'select set_important_notice_preference(false)');
+  assert.equal((await as('user', 'update notification_preferences set important_notices_enabled = true where user_id = $1 returning user_id', [ids.other])).rows.length, 0);
+  await assert.rejects(as('anon', 'select set_important_notice_preference(true)'), /permission denied/);
+
+  const topic = (await db.query("insert into topics(title, author_id) values ('importance topic', $1) returning id", [ids.user])).rows[0].id;
+  const tag = (await db.query("insert into tags(name) values ('importance tag') returning id")).rows[0].id;
+  const post = (await as('user', "select create_post_with_tags('importance body', $1, $2) as id", [[topic], [tag]])).rows[0].id;
+  const before = (await db.query('select * from posts where id = $1', [post])).rows[0];
+  const activity = (await db.query('select last_activity_at from topics where id = $1', [topic])).rows[0].last_activity_at;
+  assert.equal(before.importance, 'normal');
+  await assert.rejects(as('user', "select set_post_importance($1, 'important')", [post]), /not authorized/);
+  await assert.rejects(as('anon', "select set_post_importance($1, 'important')", [post]), /permission denied/);
+  await as('member', "select set_post_importance($1, 'important')", [post]);
+  const after = (await db.query('select * from posts where id = $1', [post])).rows[0];
+  assert.deepEqual({ ...after, importance: 'normal' }, before);
+  assert.equal((await as('user', 'select get_post_for_display($1) as post', [post])).rows[0].post.importance, 'important');
+  assert.equal((await as('user', 'select get_topic_posts_for_display($1) as posts', [topic])).rows[0].posts[0].importance, 'important');
+  assert.deepEqual((await db.query('select topic_id from post_topics where post_id = $1', [post])).rows, [{ topic_id: topic }]);
+  assert.deepEqual((await db.query('select tag_id from post_tags where post_id = $1', [post])).rows, [{ tag_id: tag }]);
+  assert.deepEqual((await db.query('select last_activity_at from topics where id = $1', [topic])).rows[0].last_activity_at, activity);
+  assert.equal((await db.query('select id from post_revisions where post_id = $1', [post])).rows.length, 0);
+  const noticeRows = (await db.query("select user_id from notifications where post_id = $1 and kind = 'importance' order by user_id", [post])).rows;
+  assert.deepEqual(noticeRows.map(row => row.user_id), [ids.user, ids.admin]);
+  assert.equal((await as('user', 'select * from list_notifications()')).rows.find(row => row.kind === 'importance').target_url, '/posts/' + post);
+  await assert.rejects(as('user', 'select * from post_importance_events'), /permission denied/);
+  await assert.rejects(as('user', 'insert into post_importance_events(post_id, actor_id) values ($1, $2)', [post, ids.user]), /permission denied/);
+  await as('member', "select set_post_importance($1, 'important')", [post]);
+  assert.equal((await db.query('select id from post_importance_events')).rows.length, 1);
+  await as('admin', "select set_post_importance($1, 'normal')", [post]);
+  assert.equal((await db.query('select id from post_importance_events')).rows.length, 1);
+  await as('admin', "select set_post_importance($1, 'important')", [post]);
+  assert.equal((await db.query('select id from post_importance_events')).rows.length, 2);
+  assert.equal((await db.query("select id from notifications where post_id = $1 and kind = 'post'", [post])).rows.length, 1);
+  await assert.rejects(as('member', "select set_post_importance($1, 'urgent')", [post]), /invalid importance/);
+  await as('admin', "select set_post_importance($1, 'normal')", [post]);
+  const eventsBeforeFailure = (await db.query('select id from post_importance_events')).rows.length;
+  await db.exec("alter table notifications add constraint reject_importance_fixture check (kind <> 'importance') not valid");
+  await assert.rejects(as('member', "select set_post_importance($1, 'important')", [post]), { code: '23514' });
+  assert.equal((await db.query('select importance from posts where id = $1', [post])).rows[0].importance, 'normal');
+  assert.equal((await db.query('select id from post_importance_events')).rows.length, eventsBeforeFailure);
+  await db.exec('alter table notifications drop constraint reject_importance_fixture');
+  await as('member', "select set_post_importance($1, 'important')", [post]);
+  // Even an accidentally broad owner UPDATE policy/grant cannot bypass the trigger.
+  await db.exec('create policy importance_guard_fixture on posts for update to authenticated using (author_id = auth.uid()) with check (author_id = auth.uid()); grant update on posts to authenticated;');
+  await assert.rejects(as('user', "update posts set importance = 'normal' where id = $1", [post]), /not authorized/);
+  await db.exec('drop policy importance_guard_fixture on posts;');
+  await db.exec('create policy importance_insert_fixture on posts for insert to authenticated with check (author_id = auth.uid());');
+  await assert.rejects(as('user', "insert into posts(author_id, body, importance) values ($1, 'spoof', 'important')", [ids.user]), /not authorized/);
+  await db.exec('drop policy importance_insert_fixture on posts;');
+  await as('admin', "select set_post_hidden($1, 'test')", [post]);
+  await assert.rejects(as('member', "select set_post_importance($1, 'normal')", [post]), /post not available/);
+  const hidden = (await as('user', 'select get_post_for_display($1) as post', [post])).rows[0].post;
+  assert.equal(hidden.importance, 'normal');
+  const hiddenNotice = (await as('user', 'select * from list_notifications()')).rows.find(row => row.kind === 'importance');
+  assert.equal(hiddenNotice.excerpt, null);
+  assert.equal(hiddenNotice.target_url, null);
+  await as('admin', 'select clear_post_hidden($1)', [post]);
+  await as('user', 'select soft_delete_post($1)', [post]);
+  await assert.rejects(as('admin', "select set_post_importance($1, 'normal')", [post]), /post not available/);
+});

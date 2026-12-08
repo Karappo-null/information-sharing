@@ -101,11 +101,12 @@ export function FollowButton({ kind, targetId, available }: { kind: FollowKind; 
 }
 
 type AppNotification = {
-  id: string; kind: "post" | "comment" | "reply"; created_at: string; read_at: string | null;
+  id: string; kind: "post" | "comment" | "reply" | "importance"; created_at: string; read_at: string | null;
   excerpt: string | null; target_url: string | null; context_name?: string | null;
 };
 const labels = {
   post: "新しい投稿があります",
+  importance: "投稿が重要に設定されました",
   comment: "自分の投稿にコメントが届きました",
   reply: "自分のコメントに返信が届きました",
 };
@@ -167,7 +168,7 @@ export function NotificationList() {
         void open(item);
       }} onAuxClick={() => void markRead(item)} className="block rounded-lg [overflow-wrap:anywhere] hover:underline">
         <p className="text-sm font-semibold">{item.kind === "post" && item.context_name ? `「${item.context_name}」に新しい投稿があります` : labels[item.kind]}</p>
-        {item.excerpt && <p className={`mt-2 whitespace-pre-wrap text-sm leading-6 text-[#537064] ${item.kind === "post" ? "line-clamp-2" : "line-clamp-3"}`}>{item.excerpt}</p>}
+        {item.excerpt && <p className={`mt-2 whitespace-pre-wrap text-sm leading-6 text-[#537064] ${(item.kind === "post" || item.kind === "importance") ? "line-clamp-2" : "line-clamp-3"}`}>{item.excerpt}</p>}
       </Link> : <p className="text-sm text-[#71847b]">この通知の内容は現在表示できません。</p>}
       {!item.read_at && <button type="button" className="mt-3 text-sm text-[#3460fb]" onClick={() => void markRead(item)}>既読にする</button>}
     </article>)}</div>
@@ -176,8 +177,8 @@ export function NotificationList() {
 }
 
 type FollowTarget = { id: string; name: string; available: boolean };
-type Preferences = { comments_enabled: boolean; replies_enabled: boolean; notify_all_topics: boolean; notify_all_tags: boolean };
-const defaultPreferences: Preferences = { comments_enabled: true, replies_enabled: true, notify_all_topics: false, notify_all_tags: false };
+type Preferences = { comments_enabled: boolean; replies_enabled: boolean; important_notices_enabled: boolean; notify_all_topics: boolean; notify_all_tags: boolean };
+const defaultPreferences: Preferences = { comments_enabled: true, replies_enabled: true, important_notices_enabled: true, notify_all_topics: false, notify_all_tags: false };
 export function NotificationSettings() {
   const { client, userId } = useNotifications();
   const [preferences, setPreferences] = useState<Preferences>(defaultPreferences);
@@ -189,7 +190,7 @@ export function NotificationSettings() {
   const load = useCallback(async () => {
     setError("");
     const [prefs, topics, tags, topicSubs, tagSubs] = await Promise.all([
-      client.from("notification_preferences").select("comments_enabled,replies_enabled,notify_all_topics,notify_all_tags").eq("user_id", userId).maybeSingle(),
+      client.from("notification_preferences").select("comments_enabled,replies_enabled,important_notices_enabled,notify_all_topics,notify_all_tags").eq("user_id", userId).maybeSingle(),
       client.from("topics").select("id,title").is("deleted_at", null).order("title"),
       client.from("tags").select("id,name").eq("is_active", true).order("name"),
       client.from("topic_subscriptions").select("topic_id").eq("user_id", userId),
@@ -219,7 +220,9 @@ export function NotificationSettings() {
     setError("");
     const next = { ...preferences, [key]: enabled };
     const globalSetting = key === "notify_all_topics" || key === "notify_all_tags";
-    const { error } = globalSetting
+    const { error } = key === "important_notices_enabled"
+      ? await client.rpc("set_important_notice_preference", { p_enabled: enabled })
+      : globalSetting
       ? await client.rpc("set_notification_global_preferences", { p_topics: key === "notify_all_topics" ? enabled : null, p_tags: key === "notify_all_tags" ? enabled : null })
       : await client.rpc("set_notification_preferences", { p_comments: key === "comments_enabled" ? enabled : null, p_replies: key === "replies_enabled" ? enabled : null });
     if (error) setError("通知設定を保存できませんでした。");
@@ -243,9 +246,10 @@ export function NotificationSettings() {
     {!loaded && !error && <p className="mt-5 text-sm text-[#537064]">読み込み中…</p>}
     {loaded && <div className="mt-5 space-y-6">
       <fieldset disabled={busy} className="space-y-3 rounded-2xl border border-[#dce5df] bg-white p-4">
-        <legend className="text-lg font-semibold">会話の通知</legend>
+        <legend className="text-lg font-semibold">基本通知</legend>
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={preferences.comments_enabled} onChange={(event) => void savePreference("comments_enabled", event.target.checked)} />自分の投稿へのコメント</label>
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={preferences.replies_enabled} onChange={(event) => void savePreference("replies_enabled", event.target.checked)} />自分のコメントへの返信</label>
+        <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={preferences.important_notices_enabled} onChange={(event) => void savePreference("important_notices_enabled", event.target.checked)} />重要なお知らせ</label>
       </fieldset>
       {(["topic", "tag"] as const).map((kind) => <fieldset key={kind} disabled={busy} className="min-w-0 space-y-3 rounded-2xl border border-[#dce5df] bg-white p-4">
         <legend className="text-lg font-semibold">{kind === "topic" ? "トピック" : "タグ"}の新着通知</legend>

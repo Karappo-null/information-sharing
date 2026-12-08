@@ -85,7 +85,7 @@ test("Home/Posts/Topic/search Post cards omit Comment bodies; detail preserves c
     usePostViewObserver: () => null, postLink: (post) => `/posts/${post.id}`,
     Link: ({ children }) => children, LinkedText: ({ text }) => text, ReplyThread: () => null,
     SortSwitch: () => null, SectionTitle: () => null, TopicCard: () => null, Empty: () => null,
-    PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null,
+    PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null, ImportanceBadge: () => null,
     PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => "会話数", HelpfulButton: () => null, ViewCount: () => null,
     formatDate: () => "日時", formatContentDate: () => "日時",
   };

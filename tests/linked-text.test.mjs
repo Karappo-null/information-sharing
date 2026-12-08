@@ -63,7 +63,7 @@ const context = {
   useRef: () => ({ current: null }), useState: () => [false, () => {}], useEffect() {},
   usePostViewObserver: () => null, postLink: (post) => `/posts/${post.id}`, commentLink: (comment) => `/posts/${comment.post_id}#comment-${comment.id}`,
   Link: ({ href, children }) => React.createElement("a", { href }, children),
-  PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null,
+  PostMenu: () => null, CommentMenu: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null, ImportanceBadge: () => null,
   PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
   HelpfulButton: () => null, ViewCount: () => null, formatDate: () => "日時", formatContentDate: () => "日時",
 };
