@@ -491,3 +491,98 @@ test('Notifications are private, transactional, deduplicated and masked after mo
   await assert.rejects(as('anon', 'select get_unread_notification_count()'), /permission denied/);
   await assert.rejects(as('anon', 'select set_notification_preferences(true, true)'), /permission denied/);
 });
+
+test('All-classification notifications preserve individual settings and choose stable matching names', { skip: !PGlite }, async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await bootstrap(db, read('supabase/schema.sql').split('-- All Topic/Tag notifications')[0]);
+  await db.query('insert into notification_preferences(user_id, comments_enabled) values ($1, false)', [ids.user]);
+  await db.exec(read('supabase/migrations/20261208_notify_all_classifications.sql'));
+  async function as(role, sql, params = []) {
+    await db.query("select set_config('request.jwt.claim.sub', $1, false)", [ids[role] ?? '']);
+    await db.exec(role === 'anon' ? 'set role anon' : 'set role authenticated');
+    try { return await db.query(sql, params); } finally { await db.exec('reset role'); }
+  }
+  const topic = async (title) => (await db.query('insert into topics(title, author_id) values ($1, $2) returning id', [title, ids.user])).rows[0].id;
+  const tag = async (name) => (await db.query('insert into tags(name) values ($1) returning id', [name])).rows[0].id;
+  const topicA = await topic('A Topic'), topicB = await topic('B Topic');
+  const tagA = await tag('A Tag'), tagB = await tag('B Tag');
+  const freshId = '10000000-0000-0000-0000-000000000005';
+  await db.query("insert into auth.users(id, raw_user_meta_data) values ($1, '{\"display_name\":\"fresh\"}')", [freshId]);
+  await db.query("select set_config('request.jwt.claim.sub', $1, false)", [freshId]);
+  await db.exec('set role authenticated');
+  assert.equal((await db.query('select * from notification_preferences')).rows.length, 0);
+  await db.query('select set_notification_preferences(true, true)');
+  const fresh = (await db.query('select * from notification_preferences')).rows[0];
+  assert.equal(fresh.notify_all_topics, false);
+  assert.equal(fresh.notify_all_tags, false);
+  await db.exec('reset role');
+  for (const [role, topicId, tagId] of [['member', topicB, tagB], ['other', topicA, tagA]]) {
+    await as(role, 'insert into topic_subscriptions(user_id, topic_id) values ($1, $2)', [ids[role], topicId]);
+    await as(role, 'insert into tag_subscriptions(user_id, tag_id) values ($1, $2)', [ids[role], tagId]);
+  }
+  await as('user', 'select set_notification_preferences(false, true)');
+  const defaults = (await as('user', 'select * from notification_preferences')).rows[0];
+  assert.equal(defaults.notify_all_topics, false);
+  assert.equal(defaults.notify_all_tags, false);
+  await as('member', 'select set_notification_global_preferences(true, null)');
+  await as('admin', 'select set_notification_global_preferences(null, true)');
+  await as('user', 'select set_notification_global_preferences(true, true)');
+  assert.equal((await as('user', 'select * from notification_preferences')).rows[0].comments_enabled, false);
+  const create = async (topics, tags) => (await as('user', "select create_post_with_tags('body for notification', $1, $2) as id", [topics, tags])).rows[0].id;
+  const recipients = async (postId) => (await db.query('select user_id from notifications where post_id = $1 order by user_id', [postId])).rows.map(row => row.user_id);
+  const named = async (role, postId) => (await as(role, 'select * from list_notifications()')).rows.find(row => row.target_url === '/posts/' + postId);
+
+  const existingTopic = await create([topicA], []);
+  assert.deepEqual(await recipients(existingTopic), [ids.other, ids.member]);
+  const topicC = await topic('C Future Topic'), tagC = await tag('C Future Tag');
+  assert.deepEqual(await recipients(await create([topicC], [])), [ids.member]);
+  assert.deepEqual(await recipients(await create([], [tagA])), [ids.other, ids.admin]);
+  assert.deepEqual(await recipients(await create([], [tagC])), [ids.admin]);
+  assert.deepEqual(await recipients(await create([], [])), []);
+  await as('member', 'select set_notification_global_preferences(null, true)');
+  const both = await create([topicB, topicA], [tagB, tagA]);
+  assert.deepEqual(await recipients(both), [ids.other, ids.member, ids.admin]);
+  assert.equal((await named('member', both)).context_name, 'A Topic');
+  const dbNotificationId = (await named('member', both)).id;
+  assert.equal((await named('admin', both)).context_name, 'A Tag');
+  // Renaming another related Topic must not change the captured classification identity.
+  await as('admin', "select update_topic_content($1, '0 renamed B', null)", [topicB]);
+  assert.equal((await named('member', both)).context_name, 'A Topic');
+  await as('member', 'select set_notification_global_preferences(false, false)');
+  assert.equal((await as('member', 'select * from topic_subscriptions')).rows.length, 1);
+  assert.equal((await as('member', 'select * from tag_subscriptions')).rows.length, 1);
+  assert.equal((await recipients(await create([topicC], []))).includes(ids.member), false);
+  assert((await recipients(await create([topicB], []))).includes(ids.member));
+  assert((await recipients(await create([], [tagB]))).includes(ids.member));
+  const beforeEdit = (await recipients(existingTopic)).length;
+  await as('member', 'select set_post_topics($1, $2)', [existingTopic, [topicC]]);
+  await as('member', 'select set_post_tags($1, $2)', [existingTopic, [tagC]]);
+  assert.equal((await recipients(existingTopic)).length, beforeEdit);
+
+  const countBefore = (await db.query('select count(*)::int as n from notifications')).rows[0].n;
+  await as('admin', 'select soft_delete_topic($1)', [topicC]);
+  await as('admin', 'update tags set is_active = false where id = $1', [tagC]);
+  // Trusted fixture models unavailable classifications retained in the same creation transaction.
+  await db.exec('begin');
+  const unavailable = (await db.query("insert into posts(author_id, body) values ($1, 'inactive classifications') returning id", [ids.user])).rows[0].id;
+  await db.query('insert into post_topics(post_id, topic_id) values ($1, $2)', [unavailable, topicC]);
+  await db.query('insert into post_tags(post_id, tag_id, slot) values ($1, $2, 1)', [unavailable, tagC]);
+  await db.exec('commit');
+  assert.deepEqual(await recipients(unavailable), []);
+  assert.equal((await db.query('select count(*)::int as n from notifications')).rows[0].n, countBefore);
+  await as('admin', "select set_post_hidden($1, 'test')", [both]);
+  const masked = (await as('member', 'select * from list_notifications()')).rows.find(row => row.id === (dbNotificationId));
+  assert.equal(masked.context_name, null);
+  assert.equal(masked.excerpt, null);
+  assert.equal(masked.target_url, null);
+  await as('admin', 'select clear_post_hidden($1)', [both]);
+  await as('admin', 'select soft_delete_topic($1)', [topicA]);
+  assert.equal((await named('member', both)).context_name, null);
+  assert.equal((await named('member', both)).excerpt, 'body for notification');
+  assert.equal((await as('other', 'update notification_preferences set notify_all_topics = true where user_id = $1 returning user_id', [ids.member])).rows.length, 0);
+  assert.equal((await as('admin', 'select * from notification_preferences where user_id = $1', [ids.member])).rows.length, 0);
+  await assert.rejects(as('anon', 'select set_notification_global_preferences(true, true)'), /permission denied/);
+  assert.equal((await db.query('select count(*)::int as n from topic_subscriptions')).rows[0].n, 2);
+  assert.equal((await db.query('select count(*)::int as n from tag_subscriptions')).rows[0].n, 2);
+});

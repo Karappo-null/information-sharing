@@ -66,20 +66,25 @@ async function changeSubscription(client: SupabaseClient, userId: string, kind: 
 export function FollowButton({ kind, targetId, available }: { kind: FollowKind; targetId: string; available: boolean }) {
   const { client, userId } = useNotifications();
   const [following, setFollowing] = useState(false);
+  const [allEnabled, setAllEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     const table = kind === "topic" ? "topic_subscriptions" : "tag_subscriptions";
     const column = kind === "topic" ? "topic_id" : "tag_id";
-    const result = await client.from(table).select(column).eq("user_id", userId).eq(column, targetId).maybeSingle();
-    setError(result.error ? "通知設定を読み込めませんでした。" : "");
+    const [result, prefs] = await Promise.all([
+      client.from(table).select(column).eq("user_id", userId).eq(column, targetId).maybeSingle(),
+      client.from("notification_preferences").select("notify_all_topics,notify_all_tags").eq("user_id", userId).maybeSingle(),
+    ]);
+    setError(result.error || prefs.error ? "通知設定を読み込めませんでした。" : "");
     if (!result.error) setFollowing(Boolean(result.data));
+    if (!prefs.error) setAllEnabled(Boolean(kind === "topic" ? prefs.data?.notify_all_topics : prefs.data?.notify_all_tags));
     setLoading(false);
   }, [client, userId, kind, targetId]);
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
   async function toggle() {
-    if (busy || loading || error) return;
+    if (busy || loading || error || allEnabled) return;
     setBusy(true);
     try {
       await changeSubscription(client, userId, kind, targetId, !following);
@@ -89,17 +94,18 @@ export function FollowButton({ kind, targetId, available }: { kind: FollowKind; 
     } finally { setBusy(false); }
   }
   return <div className="my-3 text-sm">
-    <button type="button" aria-pressed={following} disabled={loading || busy || Boolean(error) || (!available && !following)} onClick={() => void toggle()} className="inline-flex items-center gap-2 rounded-full border border-[#cbd9d0] bg-white px-3 py-2 text-[#537064] disabled:opacity-50"><Bell aria-hidden="true" size={16} />{loading ? "読み込み中…" : following ? "通知解除" : "通知する"}</button>
+    <button type="button" aria-pressed={allEnabled || following} disabled={loading || busy || Boolean(error) || allEnabled || (!available && !following)} onClick={() => void toggle()} className="inline-flex items-center gap-2 rounded-full border border-[#cbd9d0] bg-white px-3 py-2 text-[#537064] disabled:opacity-50"><Bell aria-hidden="true" size={16} />{loading ? "読み込み中…" : allEnabled ? "すべて通知中" : following ? "通知解除" : "通知する"}</button>
+    {allEnabled && <Link href="/notifications/settings" className="ml-3 text-[#3460fb] underline">通知設定</Link>}
     {error && <p role="alert" className="mt-2 text-red-700">{error}<button type="button" className="ml-2 underline" onClick={() => void load()}>再読み込み</button></p>}
   </div>;
 }
 
 type AppNotification = {
   id: string; kind: "post" | "comment" | "reply"; created_at: string; read_at: string | null;
-  excerpt: string | null; target_url: string | null;
+  excerpt: string | null; target_url: string | null; context_name?: string | null;
 };
 const labels = {
-  post: "フォロー中のタグ・トピックに新しい投稿があります",
+  post: "新しい投稿があります",
   comment: "自分の投稿にコメントが届きました",
   reply: "自分のコメントに返信が届きました",
 };
@@ -160,8 +166,8 @@ export function NotificationList() {
         event.preventDefault();
         void open(item);
       }} onAuxClick={() => void markRead(item)} className="block rounded-lg [overflow-wrap:anywhere] hover:underline">
-        <p className="text-sm font-semibold">{labels[item.kind]}</p>
-        {item.excerpt && <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-sm leading-6 text-[#537064]">{item.excerpt}</p>}
+        <p className="text-sm font-semibold">{item.kind === "post" && item.context_name ? `「${item.context_name}」に新しい投稿があります` : labels[item.kind]}</p>
+        {item.excerpt && <p className={`mt-2 whitespace-pre-wrap text-sm leading-6 text-[#537064] ${item.kind === "post" ? "line-clamp-2" : "line-clamp-3"}`}>{item.excerpt}</p>}
       </Link> : <p className="text-sm text-[#71847b]">この通知の内容は現在表示できません。</p>}
       {!item.read_at && <button type="button" className="mt-3 text-sm text-[#3460fb]" onClick={() => void markRead(item)}>既読にする</button>}
     </article>)}</div>
@@ -170,10 +176,11 @@ export function NotificationList() {
 }
 
 type FollowTarget = { id: string; name: string; available: boolean };
-type Preferences = { comments_enabled: boolean; replies_enabled: boolean };
+type Preferences = { comments_enabled: boolean; replies_enabled: boolean; notify_all_topics: boolean; notify_all_tags: boolean };
+const defaultPreferences: Preferences = { comments_enabled: true, replies_enabled: true, notify_all_topics: false, notify_all_tags: false };
 export function NotificationSettings() {
   const { client, userId } = useNotifications();
-  const [preferences, setPreferences] = useState<Preferences>({ comments_enabled: true, replies_enabled: true });
+  const [preferences, setPreferences] = useState<Preferences>(defaultPreferences);
   const [targets, setTargets] = useState<{ topic: FollowTarget[]; tag: FollowTarget[] }>({ topic: [], tag: [] });
   const [subscriptions, setSubscriptions] = useState<{ topic: string[]; tag: string[] }>({ topic: [], tag: [] });
   const [loaded, setLoaded] = useState(false);
@@ -182,7 +189,7 @@ export function NotificationSettings() {
   const load = useCallback(async () => {
     setError("");
     const [prefs, topics, tags, topicSubs, tagSubs] = await Promise.all([
-      client.from("notification_preferences").select("comments_enabled,replies_enabled").eq("user_id", userId).maybeSingle(),
+      client.from("notification_preferences").select("comments_enabled,replies_enabled,notify_all_topics,notify_all_tags").eq("user_id", userId).maybeSingle(),
       client.from("topics").select("id,title").is("deleted_at", null).order("title"),
       client.from("tags").select("id,name").eq("is_active", true).order("name"),
       client.from("topic_subscriptions").select("topic_id").eq("user_id", userId),
@@ -202,7 +209,7 @@ export function NotificationSettings() {
       tag: merge(tags.data ?? [], tagIds),
     });
     setSubscriptions({ topic: topicIds, tag: tagIds });
-    setPreferences(prefs.data ?? { comments_enabled: true, replies_enabled: true });
+    setPreferences(prefs.data ?? defaultPreferences);
     setLoaded(true);
   }, [client, userId]);
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
@@ -211,13 +218,16 @@ export function NotificationSettings() {
     setBusy(true);
     setError("");
     const next = { ...preferences, [key]: enabled };
-    const { error } = await client.rpc("set_notification_preferences", { p_comments: key === "comments_enabled" ? enabled : null, p_replies: key === "replies_enabled" ? enabled : null });
+    const globalSetting = key === "notify_all_topics" || key === "notify_all_tags";
+    const { error } = globalSetting
+      ? await client.rpc("set_notification_global_preferences", { p_topics: key === "notify_all_topics" ? enabled : null, p_tags: key === "notify_all_tags" ? enabled : null })
+      : await client.rpc("set_notification_preferences", { p_comments: key === "comments_enabled" ? enabled : null, p_replies: key === "replies_enabled" ? enabled : null });
     if (error) setError("通知設定を保存できませんでした。");
     else setPreferences(next);
     setBusy(false);
   }
   async function toggle(kind: FollowKind, id: string, enabled: boolean) {
-    if (busy) return;
+    if (busy || (kind === "topic" ? preferences.notify_all_topics : preferences.notify_all_tags)) return;
     setBusy(true);
     setError("");
     try {
@@ -239,10 +249,17 @@ export function NotificationSettings() {
       </fieldset>
       {(["topic", "tag"] as const).map((kind) => <fieldset key={kind} disabled={busy} className="min-w-0 space-y-3 rounded-2xl border border-[#dce5df] bg-white p-4">
         <legend className="text-lg font-semibold">{kind === "topic" ? "トピック" : "タグ"}の新着通知</legend>
+        <label className="flex items-center gap-2 text-sm font-semibold">
+          <input type="checkbox" role="switch" checked={kind === "topic" ? preferences.notify_all_topics : preferences.notify_all_tags} onChange={(event) => void savePreference(kind === "topic" ? "notify_all_topics" : "notify_all_tags", event.target.checked)} />
+          {kind === "topic" ? "トピックをすべて通知" : "タグをすべて通知"}
+        </label>
+        <fieldset disabled={kind === "topic" ? preferences.notify_all_topics : preferences.notify_all_tags} className="space-y-3 disabled:opacity-50">
+        <legend className="mb-2 text-sm text-[#537064]">個別の通知設定</legend>
         {targets[kind].map((target) => <label key={target.id} className="flex items-start gap-2 text-sm [overflow-wrap:anywhere]">
           <input type="checkbox" className="mt-1 shrink-0" checked={subscriptions[kind].includes(target.id)} disabled={!target.available && !subscriptions[kind].includes(target.id)} onChange={(event) => void toggle(kind, target.id, event.target.checked)} />{target.name}
         </label>)}
         {!targets[kind].length && <p className="text-sm text-[#537064]">設定できる項目はありません。</p>}
+        </fieldset>
       </fieldset>)}
     </div>}
   </section>;
