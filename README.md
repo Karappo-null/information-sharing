@@ -10,6 +10,7 @@
 - Postの作成、投稿者本人または管理者による編集・削除
 - PostとTopicは`post_topics`による多対多（Post 0〜3件のTopic）。本人は自分のPost、member/adminは他人のPostの関連Topicも追加・解除可能
 - Post → Comment → Replyの最大3階層。会話はPost詳細で表示
+- 共通AppShell：スマホの上部タブと下部操作バー、PCの丸角Sidebarと右検索パネル。ホームは重要・人気Topic・人気Post・最近Topic・最近Postを表示
 - Post/Commentに画像を最大4枚添付（ブラウザでデコード可能な画像、入力上限30MB）
   - ブラウザ内で長辺1920pxまで縮小し、WebP品質0.82へ変換してから保存
   - 元画像はSupabaseへ送信・保存しません

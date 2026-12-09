@@ -47,7 +47,7 @@ export function NotificationBell({ compact = false, close }: { compact?: boolean
   const { unread } = useNotifications();
   const pathname = usePathname();
   const active = pathname?.startsWith("/notifications");
-  return <Link href="/notifications" onClick={close} aria-label={unread === null ? "通知" : `通知 未読${unread}件`} className={`inline-flex items-center gap-2 rounded-xl text-sm ${compact ? "justify-self-end p-2" : "w-full px-3 py-2.5"} ${active ? "bg-[#eef1ff] font-semibold text-[#3460fb]" : "text-[#537064] hover:bg-[#f4f7f5]"}`}>
+  return <Link href="/notifications" onClick={close} aria-current={active ? "page" : undefined} aria-label={unread === null ? "通知" : `通知 未読${unread}件`} className={`sb-notification-link inline-flex items-center gap-2 rounded-xl text-sm ${compact ? "justify-self-end p-2" : "w-full px-3 py-2.5"} ${active ? "bg-[#eef1ff] font-semibold text-[#3460fb]" : "text-[#537064] hover:bg-[#f4f7f5]"}`}>
     <Bell aria-hidden="true" size={18} />{!compact && <span>通知</span>}
     {unread !== null && unread > 0 && <span className="rounded-full bg-[#3460fb] px-1.5 py-0.5 text-xs font-semibold text-white">{unread > 99 ? "99+" : unread}</span>}
   </Link>;

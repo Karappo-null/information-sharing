@@ -158,7 +158,9 @@ test("EEW is mounted behind shared login guard; navigation covers desktop and Dr
   const app = fs.readFileSync(new URL("../src/app/components/shareboard-app.tsx", import.meta.url), "utf8");
   assert(app.indexOf('if (!currentUser) return <AuthScreen') < app.indexOf('<EewView '));
   assert(app.includes('key={`${currentUser.id}:${eewId ?? "list"}`}'));
-  assert.equal((app.match(/href="\/eew" label="地震情報"/g) ?? []).length, 2);
+  const shell = fs.readFileSync(new URL("../src/app/components/app-shell.tsx", import.meta.url), "utf8");
+  assert(shell.includes('href: "/eew", label: "地震情報"'));
+  assert.equal((shell.match(/<Navigation user=/g) ?? []).length, 2);
   assert(app.includes('page !== "search" && page !== "eew" && page !== "eew-detail"'));
   assert(!source.includes("SUPABASE_SECRET_KEY"));
   assert(!source.includes("setInterval"));

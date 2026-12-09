@@ -1,9 +1,10 @@
 import ShareboardApp from "@/app/components/shareboard-app";
 
 export default async function Page({ searchParams }: {
-  searchParams: Promise<{ sort?: string }>;
+  searchParams: Promise<{ sort?: string; importance?: string }>;
 }) {
-  const { sort } = await searchParams;
+  const { sort, importance } = await searchParams;
   const sortOrder = sort === "popular" ? "popular" : "newest";
-  return <ShareboardApp key={sortOrder} page="posts" sortOrder={sortOrder} />;
+  const importantOnly = importance === "important";
+  return <ShareboardApp key={sortOrder + ":" + importantOnly} page="posts" sortOrder={sortOrder} importantOnly={importantOnly} />;
 }
