@@ -36,7 +36,7 @@ export function TagPicker({ tags, ids, onChange, disabled }: {
 export function TagLabels({ tags }: { tags?: Tag[] }) {
   if (!tags?.length) return null;
   return <div className="my-2 flex flex-wrap gap-2" aria-label="タグ">
-    {tags.map((tag) => <Link key={tag.id} href={`/tags/${tag.id}`} className="max-w-full rounded-full border border-[#cbd9d0] px-2.5 py-1 text-xs text-[#537064] [overflow-wrap:anywhere] hover:underline">#{tag.name}{!tag.is_active && "（利用停止）"}</Link>)}
+    {tags.map((tag) => <Link key={tag.id} href={`/tags/${tag.id}`} className="max-w-full rounded-full border border-[#cbd9d0] px-2.5 py-1 text-xs text-[#537064] [overflow-wrap:anywhere] hover:underline">{tag.name}{!tag.is_active && "（利用停止）"}</Link>)}
   </div>;
 }
 

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { formatAppDate } from "./helpers/date-time.mjs";
 
 const recorderSource = fs.readFileSync(new URL("../src/app/components/post-detail-view-recorder.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(recorderSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
@@ -89,6 +90,9 @@ test("Home/Posts/Topic/search Post cards omit Comment bodies; detail preserves c
     PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => "会話数", HelpfulButton: () => null, ViewCount: () => null,
     formatDate: () => "日時", formatContentDate: () => "日時",
   };
+  context.PostCardHeader = getFunction("PostCardHeader", context);
+  context.PostPreviewBody = getFunction("PostPreviewBody", context);
+  context.PostImageCount = getFunction("PostImageCount", context);
   context.HomePostSummary = getFunction("HomePostSummary", context);
   context.PostGrid = getFunction("PostGrid", context);
   for (const name of ["Home", "PostList", "PostGrid", "SearchPosts"]) {
@@ -108,6 +112,14 @@ test("Home/Posts/Topic/search Post cards omit Comment bodies; detail preserves c
   assert(appSource.indexOf("if (!currentUser) return <AuthScreen") < appSource.indexOf("<PostDetailViewRecorder "));
   assert(!functions.refreshCurrentPage.includes("record_post_detail_view"));
   assert(!functions.usePostViewObserver.includes("record_post_detail_view"));
+});
+
+test("Content dates use unpadded month/day/hour and padded minutes including midnight", () => {
+  const format = getFunction("formatContentDate", { formatAppDate });
+  for (const [hour, minute, expected] of [[3, 4, "1/2 3:04"], [0, 0, "1/2 0:00"], [13, 45, "1/2 13:45"]]) {
+    assert.equal(format(new Date(new Date().getFullYear(), 0, 2, hour, minute).toISOString()), expected);
+  }
+  assert.equal(format(new Date(2020, 0, 2, 3, 4).toISOString()), "2020/1/2 3:04");
 });
 
 const migration = fs.readFileSync(new URL("../supabase/migrations/20261020_add_post_detail_views.sql", import.meta.url), "utf8").replace(/\r/g, "");

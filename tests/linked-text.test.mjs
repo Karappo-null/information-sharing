@@ -67,6 +67,10 @@ const context = {
   PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
   HelpfulButton: () => null, ViewCount: () => null, formatDate: () => "日時", formatContentDate: () => "日時",
 };
+for (const name of ["PostCardHeader", "PostPreviewBody", "PostImageCount", "HomePostSummary"]) {
+  const code = ts.transpileModule(functions[name], { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
+  context[name] = vm.runInNewContext(code + "\n" + name, context);
+}
 const body = "日本語 " + "A".repeat(150) + "\nhttps://example.com/" + "a".repeat(200);
 const comment = { id: "comment", post_id: "post", body, author_id: "other", created_at: "2026-10-17" };
 const post = { id: "post", body, post_topics: [], created_at: "2026-10-17", comments: [comment], post_images: [] };
@@ -87,6 +91,7 @@ test("All Post/Comment surfaces use links without nested anchors and retain clam
     }
     assert.equal(depth, 0);
     if (name === "HomePostSummary") assert(html.includes("line-clamp-5"));
-    if (name.startsWith("Search")) assert(html.includes("line-clamp-3"));
+    if (name === "SearchComments") assert(html.includes("line-clamp-3"));
+    if (name === "SearchPosts") assert(html.includes("line-clamp-5"));
   }
 });

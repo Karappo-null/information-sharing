@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import ts from "typescript";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { formatAppDate } from "./helpers/date-time.mjs";
 
 const require = createRequire(import.meta.url);
 const source = fs.readFileSync(new URL("../src/app/components/eew-view.tsx", import.meta.url), "utf8");
@@ -13,7 +14,7 @@ const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.Scri
 const exports = {};
 vm.runInNewContext(compiled, {
   exports,
-  require: (name) => name === "next/link" ? ({ href, children, ...props }) => React.createElement("a", { href, ...props }, children) : require(name),
+  require: (name) => name === "@/lib/date-time" ? { formatAppDate } : name === "next/link" ? ({ href, children, ...props }) => React.createElement("a", { href, ...props }, children) : require(name),
   Intl, Date, AbortController,
 });
 const { fetchEewMessages, formatEewDate, eewCardClass, eewAccentClass, eewCardText, EewStatus, EewCard, EewDetail } = exports;
@@ -70,6 +71,8 @@ test("Fetch errors are not confused with an empty list", async () => {
 
 test("Dates always include year/seconds and are formatted in Japan time", () => {
   assert.equal(formatEewDate(message.announced_at), "2026/10/16 12:40:02");
+  assert.equal(formatEewDate("2026-01-02T03:04:05+09:00"), "2026/01/02 03:04:05");
+  assert.equal(formatEewDate("2026-01-01T15:00:00Z"), "2026/01/02 00:00:00");
   assert.equal(formatEewDate(null), "不明");
   assert.equal(formatEewDate("bad-date"), "不明");
 });

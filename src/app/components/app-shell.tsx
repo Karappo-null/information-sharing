@@ -199,7 +199,7 @@ export default function AppShell({ user, client, children, search, onCompose, on
     <main id="main-content" tabIndex={-1} className="sb-main">{children}</main>
     {showRightPanel && !overlayOpen && <DiscoveryPanel client={client} userId={user.id} search={search} searchRevision={searchRevision} />}
     <nav className="sb-mobile-dock" aria-label="クイック操作">
-      <button type="button" className="sb-dock-item" aria-label="アカウントを開く" onClick={() => setPanel("account")}><Avatar /></button>
+      <button type="button" className="sb-dock-item sb-dock-account" aria-label="アカウントを開く" onClick={() => setPanel("account")}><Avatar /></button>
       <NotificationBell compact />
       <Link href="/search" className="sb-dock-item" aria-label="検索" aria-current={pathname === "/search" ? "page" : undefined}><Search aria-hidden="true" size={23} /></Link>
       <button type="button" className="sb-dock-item" aria-label="メニューを開く" onClick={() => setPanel("menu")}><Menu aria-hidden="true" size={23} /></button>

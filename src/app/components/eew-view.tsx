@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ArrowLeft, Radio, RefreshCw } from "lucide-react";
+import { formatAppDate } from "@/lib/date-time";
 
 export type EewMessage = {
   id: string;
@@ -41,12 +42,7 @@ export async function fetchEewMessages(client: SupabaseClient, messageId?: strin
 }
 
 export function formatEewDate(value: string | null): string {
-  if (!value || Number.isNaN(Date.parse(value))) return "不明";
-  const date = new Intl.DateTimeFormat("ja-JP", {
-    timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-  });
-  return date.format(new Date(value));
+  return formatAppDate(value, { timeZone: "Asia/Tokyo", year: "always", seconds: true, zeroPad: true });
 }
 
 export function eewCardClass(message: EewMessage): string {

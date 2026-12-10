@@ -39,8 +39,9 @@ test("Impressions are visible to all roles, detail views remain member/admin onl
     assert(!html.includes("<a"), "conversation count is not a navigation link");
     assert(html.includes("flex-wrap"));
   }
+  assert(functions.SearchPosts.includes("<HomePostSummary"));
   assert(!functions.HelpfulButton.includes("mt-3"), "alignment does not depend on translating a metric");
-  for (const name of ["HomePostSummary", "SearchPosts", "PostCard"]) assert(functions[name].includes("<PostEngagement"), name);
+  for (const name of ["HomePostSummary", "PostCard"]) assert(functions[name].includes("<PostEngagement"), name);
 });
 
 test("User requests impression totals only; member requests internal totals, both batched", async () => {

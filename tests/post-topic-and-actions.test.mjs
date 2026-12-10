@@ -293,7 +293,7 @@ test("Topic Post cards navigate without intercepting controls, detail cards stay
     shouldNavigatePostCard: getFunction("shouldNavigatePostCard", { Element: FakeElement }),
     postLink: getFunction("postLink", {}), window: { getSelection: () => ({ toString: () => "" }) },
     ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null, ImportanceBadge: () => null, PostMenu: () => null, CommentMenu: () => null,
-    PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
+    PostCardHeader: () => null, PostPreviewBody: ({ post }) => post.body, PostImageCount: () => null, PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
     Link: () => null, LinkedText: ({ text }) => text, HelpfulButton: () => null, ViewCount: () => null, formatContentDate: () => "",
   };
   const Card = getFunction("PostCard", context);
@@ -309,7 +309,7 @@ test("Hidden content renders a placeholder for user, original content for member
     React, useRouter: () => ({}), usePostViewObserver: () => null,
     postLink: getFunction("postLink", {}),
     EyeOff: () => null, ContentStatusBadge: () => null, TopicLabels: () => null, TagLabels: () => null, ImportanceBadge: () => null, PostMenu: () => null, CommentMenu: () => null,
-    PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
+    PostCardHeader: () => null, PostPreviewBody: ({ post }) => post.body, PostImageCount: () => null, PostEngagement: () => null, ConversationForm: () => null, CommentPhotos: () => null, CommentComposer: () => null, supabase: null, ConversationCount: () => null, ReplyThread: () => null,
     Link: () => null, LinkedText: ({ text }) => text, HelpfulButton: () => null, ViewCount: () => null, formatContentDate: () => "",
   };
   const Card = getFunction("PostCard", context);

@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Bell } from "lucide-react";
+import { formatAppDate } from "@/lib/date-time";
 
 type NotificationContextValue = {
   client: SupabaseClient;
@@ -48,8 +49,10 @@ export function NotificationBell({ compact = false, close }: { compact?: boolean
   const pathname = usePathname();
   const active = pathname?.startsWith("/notifications");
   return <Link href="/notifications" onClick={close} aria-current={active ? "page" : undefined} aria-label={unread === null ? "通知" : `通知 未読${unread}件`} className={`sb-notification-link inline-flex items-center gap-2 rounded-xl text-sm ${compact ? "justify-self-end p-2" : "w-full px-3 py-2.5"} ${active ? "bg-[#eef1ff] font-semibold text-[#3460fb]" : "text-[#537064] hover:bg-[#f4f7f5]"}`}>
-    <Bell aria-hidden="true" size={18} />{!compact && <span>通知</span>}
-    {unread !== null && unread > 0 && <span className="rounded-full bg-[#3460fb] px-1.5 py-0.5 text-xs font-semibold text-white">{unread > 99 ? "99+" : unread}</span>}
+    <Bell aria-hidden="true" size={compact ? 23 : 18} />{!compact && <span>通知</span>}
+    {unread !== null && unread > 0 && (compact
+      ? <span aria-hidden="true" className="sb-notification-dot" />
+      : <span className="rounded-full bg-[#3460fb] px-1.5 py-0.5 text-xs font-semibold text-white">{unread > 99 ? "99+" : unread}</span>)}
   </Link>;
 }
 
@@ -161,7 +164,7 @@ export function NotificationList({ admin = false }: { admin?: boolean }) {
     <div className="mt-5 space-y-3">{items.map((item) => <article key={item.id} className={`min-w-0 rounded-2xl border p-4 ${item.read_at ? "border-[#dce5df] bg-white" : "border-[#b9c7ff] bg-[#f5f7ff]"}`}>
       <div className="mb-2 flex flex-wrap justify-between gap-2 text-xs text-[#71847b]">
         <span>{item.read_at ? "既読" : "未読"}</span>
-        <time dateTime={item.created_at}>{new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(item.created_at))}</time>
+        <time dateTime={item.created_at}>{formatAppDate(item.created_at, { timeZone: "Asia/Tokyo" })}</time>
       </div>
       {item.target_url ? <Link href={item.target_url} onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) { void markRead(item); return; }

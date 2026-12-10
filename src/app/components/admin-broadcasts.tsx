@@ -4,13 +4,14 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import LinkedText from "./linked-text";
 import { useNotifications } from "./notifications";
+import { formatAppDate } from "@/lib/date-time";
 
 type SentBroadcast = { id: string; sent_at: string; recipient_count: number | string };
 type Broadcast = SentBroadcast & { title: string; body: string };
 type Draft = { requestId: string; title: string; body: string; attempted: boolean; result?: SentBroadcast };
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 function formatDate(value: string) {
-  return new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+  return formatAppDate(value, { timeZone: "Asia/Tokyo" });
 }
 
 function BroadcastContent({ title, body }: { title: string; body: string }) {
